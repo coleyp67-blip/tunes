@@ -182,6 +182,13 @@ label.f{display:flex;flex-direction:column;gap:5px;font-size:13px;font-weight:60
 label.f textarea{font:500 16px/1.4 var(--body);color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;width:100%;min-width:0;resize:vertical;min-height:104px}
 .ideas{display:flex;flex-wrap:wrap;gap:8px}
 .chip.idea{flex:0 1 auto;max-width:100%;white-space:normal;text-align:left;font-weight:500;line-height:1.3;padding:8px 12px}
+.erow{display:grid;grid-template-columns:minmax(0,1fr) 54px 54px 32px;gap:6px;align-items:center}
+.ehead{display:grid;grid-template-columns:minmax(0,1fr) 54px 54px 32px;gap:6px;font-size:12px;font-weight:600;color:var(--muted);padding-top:4px}
+.erow input{font:500 16px var(--body);color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:9px 8px;width:100%;min-width:0}
+.erow .rm{width:32px;height:40px;border:0;background:none;color:var(--muted);font-size:22px}
+.esub{font-size:12px;color:var(--muted);margin-top:-4px}
+.wcard .card-head{align-items:flex-end}
+.wcard .card-head label.f{flex:1}
 .tweak{display:flex;gap:10px;align-items:flex-end}
 .tweak label.f{flex:1}
 label.f input,label.f select{font-size:16px;font-weight:500;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;width:100%;min-width:0}
@@ -1105,6 +1112,7 @@ function openAiPlan(){
       <div class="ideas">${PLAN_IDEAS.map((t, i) => `<button type="button" class="chip idea" data-idea="${i}">${esc(t)}</button>`).join('')}</div></div>
     <div class="read" id="aOut" hidden></div>
     <div id="aPrev" class="block"></div>
+    <div id="aRepl"></div>
     <div class="tweak" id="aTweakRow" hidden><label class="f">Want to change anything?<input id="aTweak" autocomplete="off" maxlength="300" placeholder="e.g. swap squats for leg press, add abs on Friday"></label>
       <button type="button" class="btn" id="aUpd">Update</button></div>
     <div class="actions" id="aActs"><span></span><div class="right"><button type="button" class="btn primary" id="aGo">Make my plan</button></div></div>
@@ -1165,6 +1173,8 @@ Reply with only JSON: {"summary": "two or three plain sentences on how the plan 
   function update(){
     const tweak = $('#aTweak').value.trim(), ask = $('#aAsk').value.trim();
     if (!tweak || !proposal) { $('#aTweak').focus(); return; }
+    sync(); tidy();
+    if (!proposal.workouts.length) { toast('Add a workout first, or start over'); return; }
     const draft = JSON.stringify({ workouts: proposal.workouts.map(w => ({ name: w.name, days: w.days.map(d => DOWL[d]), exercises: w.exercises.map(e => ({ name: e.name, sets: e.sets, reps: e.reps })) })) });
     run(basePrompt(ask || 'A workout plan.') + `
 Their current draft plan: ${draft}
@@ -1174,17 +1184,68 @@ ${tweak.replace(/<\/?change>/gi, '')}
 </change>
 Return the full updated plan in the same JSON format, keeping everything they didn't ask to change.`, 'Claude is updating your plan…');
   }
+  // read whatever the person typed in the editable cards back into the proposal
+  function sync(){
+    if (!proposal) return;
+    proposal.workouts.forEach((w, wi) => {
+      const n = $('#aw-' + wi); if (n) w.name = n.value.trim().slice(0, 60);
+      w.exercises.forEach((e, ei) => {
+        const x = $(`#ax-${wi}-${ei}`); if (!x) return;
+        e.name = x.value.trim().slice(0, 60); e.sets = int($(`#as-${wi}-${ei}`).value) || null; e.reps = int($(`#ar-${wi}-${ei}`).value) || null;
+      });
+    });
+  }
+  function tidy(){
+    proposal.workouts.forEach(w => { w.exercises = w.exercises.filter(e => e.name).map(e => ({ ...e, name: canonical(e.name) })); w.name = w.name || 'Workout'; });
+    proposal.workouts = proposal.workouts.filter(w => w.exercises.length);
+  }
+  function drawCards(){
+    const W = proposal.workouts;
+    $('#aPrev').innerHTML = W.length ? W.map((w, wi) => `<div class="card wcard">
+      <div class="card-head"><label class="f">Workout name<input id="aw-${wi}" maxlength="60" autocomplete="off" value="${esc(w.name)}"></label>
+        <button type="button" class="btn ghost danger" data-delw="${wi}">Delete workout</button></div>
+      <div class="f-group"><span class="eyebrow">Days</span><div class="dows" data-wdays="${wi}">${dowButtons(w.days)}</div>
+        ${w.days.length ? '' : '<span class="muted" style="font-size:13px">No days picked: a one-time workout for today.</span>'}</div>
+      <div class="ehead"><span>Exercise</span><span>Sets</span><span>Reps</span><span></span></div>
+      ${w.exercises.map((e, ei) => { const tg = e.name ? targetFor(e) : { w: null };
+        return `<div class="erow"><input id="ax-${wi}-${ei}" list="exList" autocomplete="off" maxlength="60" placeholder="Exercise" aria-label="Exercise" value="${esc(e.name)}">
+          <input id="as-${wi}-${ei}" type="number" inputmode="numeric" min="1" aria-label="Sets" value="${e.sets ?? ''}">
+          <input id="ar-${wi}-${ei}" type="number" inputmode="numeric" min="1" aria-label="Reps" value="${e.reps ?? ''}">
+          <button type="button" class="rm" data-delx="${wi}-${ei}" aria-label="Remove ${esc(e.name || 'exercise')}">×</button></div>
+          ${tg.w ? `<span class="esub">Starts at ${fmtW(tg.w)} ${ui.unit} from your log</span>` : ''}`; }).join('')}
+      <button type="button" class="btn ghost" data-addx="${wi}" style="align-self:flex-start">+ Add exercise</button></div>`).join('')
+      : `<div class="empty"><h3>No workouts left</h3><p>Add one yourself, ask Claude for changes below, or start over.</p></div>`;
+    $('#aPrev').insertAdjacentHTML('beforeend', `<button type="button" class="btn" data-addw style="align-self:flex-start">+ Add a workout</button>`);
+    const save = $('#aSave'); if (save) save.disabled = !W.length;
+  }
   function drawPreview(){
+    drawCards();
     const weekly = proposal.workouts.some(w => w.days.length);
     const current = plans().filter(p => p.repeat === 'weekly' && !p.example && (!p.end || p.end > today()));
-    $('#aPrev').innerHTML = proposal.workouts.map(w => `<div class="card"><div class="card-head"><h3>${esc(w.name)}</h3><span class="pill">${esc(w.days.length ? WEEK_ORDER.filter(d => w.days.includes(d)).map(d => DOW[d]).join(', ') : 'Today')}</span></div>
-      ${w.exercises.map(e => { const tg = targetFor(e); return `<div class="ex-line"><div class="exn"><b>${esc(e.name)}</b><span class="sub">${esc(schemeOf(e, tg))}${tg.w === null ? ' · weight set on your first session' : ''}</span></div>${tgtHTML(tg)}<span></span></div>`; }).join('')}</div>`).join('')
-      + (weekly && current.length ? `<label class="check"><input type="checkbox" id="aReplace" checked> Stop my current weekly workouts (${esc(current.map(p => p.name || 'Workout').join(', '))}) and use this plan instead</label>` : '');
+    $('#aRepl').innerHTML = weekly && current.length ? `<label class="check"><input type="checkbox" id="aReplace" checked> Stop my current weekly workouts (${esc(current.map(p => p.name || 'Workout').join(', '))}) and use this plan instead</label>` : '';
     $('#aTweakRow').hidden = false; $('#aTweak').value = '';
     $('#aActs').innerHTML = `<button type="button" class="btn ghost" id="aGo">Start over</button><div class="right"><button type="button" class="btn primary" id="aSave">Add to my schedule</button></div>`;
     $('#aGo').onclick = build; $('#aSave').onclick = save;
+    if (!proposal.workouts.length) $('#aSave').disabled = true;
   }
+  $('#aPrev').addEventListener('click', ev => {
+    if (!proposal) return;
+    const t = ev.target, W = proposal.workouts;
+    const delw = t.closest('[data-delw]'), delx = t.closest('[data-delx]'), addx = t.closest('[data-addx]'), addw = t.closest('[data-addw]'), dow = t.closest('[data-wdays] [data-dow]');
+    if (!(delw || delx || addx || addw || dow)) return;
+    sync();
+    let focus = null;
+    if (delw) { const w = W[+delw.dataset.delw]; W.splice(+delw.dataset.delw, 1); toast(`Removed ${w && w.name ? w.name : 'workout'}`); }
+    else if (delx) { const [wi, ei] = delx.dataset.delx.split('-').map(Number); W[wi].exercises.splice(ei, 1); }
+    else if (addx) { const wi = +addx.dataset.addx; W[wi].exercises.push({ name: '', sets: 3, reps: 10, weight: null, unit: ui.unit }); focus = `#ax-${wi}-${W[wi].exercises.length - 1}`; }
+    else if (addw) { W.push({ name: 'Workout ' + (W.length + 1), days: [], exercises: [{ name: '', sets: 3, reps: 10, weight: null, unit: ui.unit }] }); focus = `#aw-${W.length - 1}`; }
+    else if (dow) { const w = W[+dow.closest('[data-wdays]').dataset.wdays], d = +dow.dataset.dow; w.days = w.days.includes(d) ? w.days.filter(x => x !== d) : [...w.days, d]; }
+    drawCards();
+    if (focus && $(focus)) $(focus).focus();
+  });
   async function save(){
+    sync(); tidy(); drawCards();
+    if (!proposal.workouts.length) { toast('Every workout needs at least one exercise'); return; }
     const btn = $('#aSave'); btn.disabled = true; btn.textContent = 'Saving…';
     const start = today();
     try {
