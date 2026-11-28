@@ -179,6 +179,11 @@ nav.tabs button[aria-selected="true"]{color:var(--accent)}
 .panel-head h2{font-size:26px}
 form{display:flex;flex-direction:column;gap:12px}
 label.f{display:flex;flex-direction:column;gap:5px;font-size:13px;font-weight:600;color:var(--muted);min-width:0}
+label.f textarea{font:500 16px/1.4 var(--body);color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;width:100%;min-width:0;resize:vertical;min-height:104px}
+.ideas{display:flex;flex-wrap:wrap;gap:8px}
+.chip.idea{flex:0 1 auto;max-width:100%;white-space:normal;text-align:left;font-weight:500;line-height:1.3;padding:8px 12px}
+.tweak{display:flex;gap:10px;align-items:flex-end}
+.tweak label.f{flex:1}
 label.f input,label.f select{font-size:16px;font-weight:500;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;width:100%;min-width:0}
 .g2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .g3{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
@@ -517,8 +522,8 @@ function todayHTML(t){
   const tp = plansOn(t), d = fromIso(t);
   const head = `<div class="block-head"><h2>Today's lifts</h2><span class="muted" style="font-size:14px">${DOWL[d.getDay()]}, ${esc(shortDate(t))}</span></div>`;
   if (tp.length) return `<div class="block">${head}${tp.map(p => planCardHTML(p, t)).join('')}</div>`;
-  const planBtns = `<div class="btn-row">${store.sample ? '<button type="button" class="btn primary" data-act="ai-plan">Plan my week with Claude</button>' : ''}<button type="button" class="btn${store.sample ? '' : ' primary'}" data-act="new-plan">Plan it myself</button></div>`;
-  if (!plans().length) return `<div class="block">${head}<div class="empty"><h3>Plan your week</h3>
+  const planBtns = `<div class="btn-row">${store.sample ? '<button type="button" class="btn primary" data-act="ai-plan">Plan with Claude</button>' : ''}<button type="button" class="btn${store.sample ? '' : ' primary'}" data-act="new-plan">Plan it myself</button></div>`;
+  if (!plans().length) return `<div class="block">${head}<div class="empty"><h3>Plan your workouts</h3>
     <p>Set up your workouts once and this spot tells you what to lift every day: the exercises, sets, reps and weight, going up as you get stronger.</p>${planBtns}</div></div>`;
   let nd = null, np = [];
   for (let i = 1; i <= 14 && !nd; i++) { const x = iso(addDays(new Date(), i)); const ps = plansOn(x); if (ps.length) { nd = x; np = ps; } }
@@ -762,7 +767,7 @@ function renderPlan(){
     return `<button type="button" class="dayc${d === t ? ' today' : ''}" data-day="${d}" aria-pressed="${d === ui.selDay}" aria-label="${esc(dayTitle(d))}">
       <span class="dn">${DOW[dt.getDay()]}</span><span class="dd">${dt.getDate()}</span><span class="marks">${marks}</span></button>`; }).join('')}</div>
     <div class="legend"><span><i style="background:var(--accent)"></i>Planned</span><span><i style="background:var(--ok)"></i>Done</span><span><i style="background:var(--muted)"></i>Lifted, no plan</span></div>
-    ${store.sample ? '<button type="button" class="btn" data-act="ai-plan" style="align-self:flex-start">Plan my week with Claude</button>' : ''}`;
+    ${store.sample ? '<button type="button" class="btn" data-act="ai-plan" style="align-self:flex-start">Plan with Claude</button>' : ''}`;
   const sel = ui.selDay, ps = plansOn(sel);
   h += `<div class="block"><div class="block-head"><h2>${esc(dayTitle(sel))}</h2><button type="button" class="btn primary" data-act="new-plan">+ Plan workout</button></div>`;
   h += ps.length ? ps.map(p => planCardHTML(p, sel)).join('') : `<div class="empty"><h3>Rest day</h3><p>Nothing planned for ${esc(dayTitle(sel).toLowerCase() === 'today' ? 'today' : shortDate(sel))}. Plan a workout and it can repeat every week.</p></div>`;
@@ -1068,81 +1073,115 @@ function openBatch(files, opts = {}){
   });
 }
 
-function cleanProposal(res, order){
+function cleanProposal(res){
   const byName = {}; DOWL.forEach((n, i) => { byName[n.toLowerCase()] = i; byName[n.slice(0, 3).toLowerCase()] = i; });
   const used = new Set(), workouts = [];
   for (const w of (res && Array.isArray(res.workouts) ? res.workouts : []).slice(0, 7)) {
     if (!w || typeof w !== 'object') continue;
-    const ds = (Array.isArray(w.days) ? w.days : []).map(d => byName[String(d).trim().toLowerCase()]).filter(d => d !== undefined && order.includes(d) && !used.has(d));
-    if (!ds.length) continue;
-    const exs = (Array.isArray(w.exercises) ? w.exercises : []).slice(0, 10).map(e => ({
-      name: canonical(String((e && e.name) || '').slice(0, 60)), sets: Math.min(10, int(e && e.sets) || 3), reps: Math.min(30, int(e && e.reps) || 8), weight: null, unit: ui.unit })).filter(e => e.name);
+    const ds = [...new Set((Array.isArray(w.days) ? w.days : []).map(d => byName[String(d).trim().toLowerCase()]).filter(d => d !== undefined && !used.has(d)))];
+    const exs = (Array.isArray(w.exercises) ? w.exercises : []).slice(0, 12).map(e => ({
+      name: canonical(String((e && e.name) || '').slice(0, 60)), sets: Math.min(10, int(e && e.sets) || 3), reps: Math.min(50, int(e && e.reps) || 8), weight: null, unit: ui.unit })).filter(e => e.name);
     if (!exs.length) continue;
+    // no days means a one-time workout for today
+    if (!ds.length && workouts.some(x => !x.days.length)) continue;
     ds.forEach(d => used.add(d));
-    workouts.push({ name: String(w.name || 'Workout').slice(0, 60), days: [...new Set(ds)], exercises: exs });
+    workouts.push({ name: String(w.name || 'Workout').slice(0, 60), days: ds, exercises: exs });
   }
-  return { summary: res && typeof res.summary === 'string' ? res.summary.slice(0, 400) : '', workouts };
+  return { summary: res && typeof res.summary === 'string' ? res.summary.slice(0, 500) : '', workouts };
 }
+const PLAN_IDEAS = [
+  '3 days a week, full body, I want to get stronger. 45 minutes, full gym.',
+  'Push / pull / legs, 6 days a week, build muscle.',
+  'Upper / lower split 4 days a week. I’m new to lifting.',
+  'Dumbbells only at home, 3 days a week, 30 minutes each.',
+  'One leg workout I can do today.',
+];
 function openAiPlan(){
-  let days = [1, 3, 5], proposal = null, ctl = null;
-  openSheet('Plan my week', `<form id="aiForm" novalidate>
-    <p class="muted" style="margin:0">Tell Claude what you want and when you can train. Claude picks the workouts; Iron Log sets each day's weights from what you actually lift.</p>
-    <label class="f">Goal<select id="aGoal"><option>Get stronger</option><option>Build muscle</option><option>Get fit and toned</option><option>Lose fat and keep my strength</option></select></label>
-    <div class="f-group"><span class="eyebrow">Days you can train</span><div class="dows" id="aDows"></div></div>
-    <div class="g2"><label class="f">Experience<select id="aExp"><option value="new to lifting">New to lifting</option><option value="lifting for 6+ months" selected>6+ months</option><option value="lifting for 2+ years">2+ years</option></select></label>
-      <label class="f">Time per workout<select id="aTime"><option value="30">30 min</option><option value="45" selected>45 min</option><option value="60">60 min</option><option value="90">90 min</option></select></label></div>
-    <label class="f">Equipment<select id="aEq"><option value="a full gym">Full gym</option><option value="dumbbells and a bench">Dumbbells and a bench</option><option value="a home gym with a barbell, rack and bench">Home gym with a barbell</option><option value="machines only">Machines only</option></select></label>
-    <label class="f">Anything else (optional)<input id="aNote" autocomplete="off" maxlength="200" placeholder="e.g. sore left shoulder, want bigger legs"></label>
+  let proposal = null, ctl = null;
+  openSheet('Plan with Claude', `<form id="aiForm" novalidate>
+    <label class="f">What kind of workout plan do you want?
+      <textarea id="aAsk" rows="4" maxlength="600" placeholder="Describe it in your own words: how many days a week, your goal, how long you have, what equipment, anything to avoid."></textarea></label>
+    <div class="f-group"><span class="eyebrow">Or start from one of these</span>
+      <div class="ideas">${PLAN_IDEAS.map((t, i) => `<button type="button" class="chip idea" data-idea="${i}">${esc(t)}</button>`).join('')}</div></div>
     <div class="read" id="aOut" hidden></div>
     <div id="aPrev" class="block"></div>
-    <div class="actions" id="aActs"><span></span><div class="right"><button type="button" class="btn primary" id="aGo">Build my plan</button></div></div>
+    <div class="tweak" id="aTweakRow" hidden><label class="f">Want to change anything?<input id="aTweak" autocomplete="off" maxlength="300" placeholder="e.g. swap squats for leg press, add abs on Friday"></label>
+      <button type="button" class="btn" id="aUpd">Update</button></div>
+    <div class="actions" id="aActs"><span></span><div class="right"><button type="button" class="btn primary" id="aGo">Make my plan</button></div></div>
   </form>`, () => { if (ctl) ctl.abort(); });
-  const drawDows = () => { $('#aDows').innerHTML = dowButtons(days); };
-  drawDows();
-  $('#aDows').addEventListener('click', ev => { const b = ev.target.closest('[data-dow]'); if (!b) return; const d = +b.dataset.dow; days = days.includes(d) ? days.filter(x => x !== d) : [...days, d]; drawDows(); });
-  $('#aiForm').addEventListener('submit', ev => ev.preventDefault());
-  const form = $('#aiForm');
-  const live = () => $('#aiForm') === form;
-  async function build(){
-    if (!days.length) { toast('Pick at least one day'); return; }
+  const form = $('#aiForm'), live = () => $('#aiForm') === form;
+  form.addEventListener('click', ev => { const b = ev.target.closest('[data-idea]'); if (!b) return; $('#aAsk').value = PLAN_IDEAS[+b.dataset.idea]; $('#aAsk').focus(); });
+  form.addEventListener('submit', ev => { ev.preventDefault(); if (proposal && $('#aTweak').value.trim()) update(); });
+  setTimeout(() => { if (live()) $('#aAsk').focus(); }, 60);
+
+  function basePrompt(ask){
+    const recent = exerciseNames().slice(0, 25).map(n => { const l = lastFor(n); return `${n}${l && l.weight ? ` (${fmtW(wIn(l))} ${ui.unit}${l.reps ? ' × ' + l.reps : ''})` : ''}`; });
+    const d = new Date();
+    return `A lifter typed this request for a workout plan into their training app:
+<request>
+${ask.replace(/<\/?request>/gi, '')}
+</request>
+Build what they asked for. Today is ${DOWL[d.getDay()]}, ${shortDate(iso(d))}.
+${recent.length ? `Exercises they already log, with their latest top set. Reuse these exact names when you include the same exercise: ${recent.join('; ')}.` : ''}
+Rules:
+- If they don't say which days or how often, choose sensible training days for what they asked.
+- If they ask for a single workout rather than a weekly plan, return one workout with "days": [] and it will be scheduled for today.
+- Each weekday appears in at most one workout's "days"; a workout may repeat on several days.
+- Use common gym exercise names; only include exercises that can be logged as sets and reps. Usually 4 to 6 exercises, fewer if they have little time. Sets 1 to 6, reps 1 to 30. Heaviest compound lifts first.
+- Do not give weights: the app sets each day's weight from what they actually lift.
+- If something in the request is unsafe or unclear, make a sensible choice and mention it in the summary.
+Reply with only JSON: {"summary": "two or three plain sentences on how the plan is built", "workouts": [{"name": "Upper A", "days": ["Monday", "Thursday"], "exercises": [{"name": "Bench Press", "sets": 3, "reps": 8}]}]}`;
+  }
+  async function run(prompt, busyText){
     if (!store.sample) return;
     if (ctl) ctl.abort();
     ctl = new AbortController();
     const out = $('#aOut'); out.hidden = false; out.className = 'read ai';
-    out.innerHTML = '<span class="spin" aria-hidden="true"></span><span>Claude is building your week. This can take up to a minute.</span>';
-    $('#aGo').disabled = true; $('#aPrev').innerHTML = '';
-    const order = WEEK_ORDER.filter(d => days.includes(d));
-    const recent = exerciseNames().slice(0, 25).map(n => { const l = lastFor(n); return `${n}${l && l.weight ? ` (${fmtW(wIn(l))} ${ui.unit}${l.reps ? ' × ' + l.reps : ''})` : ''}`; });
-    const note = $('#aNote').value.trim().slice(0, 200);
-    const prompt = `Design a weekly weight-training program for one lifter.
-Goal: ${$('#aGoal').value}. Experience: ${$('#aExp').value}. About ${$('#aTime').value} minutes per workout. Equipment: ${$('#aEq').value}.${note ? ` The lifter adds: "${note.replace(/"/g, "'")}".` : ''}
-Training days, one workout on each: ${order.map(d => DOWL[d]).join(', ')}. A workout may repeat on more than one of these days (for example full-body A and B, or the same workout twice a week).
-${recent.length ? `Exercises they already log, with their latest top set. Reuse these exact names when you include the same exercise: ${recent.join('; ')}.` : ''}
-Rules: fit the number of exercises to the time available (usually 4 to 6); use common gym exercise names; sets from 2 to 5; reps from 3 to 15; put the heaviest compound lifts first; do not give weights.
-Reply with only JSON: {"summary": "one or two plain sentences on how the week is built", "workouts": [{"name": "Upper A", "days": ["Monday"], "exercises": [{"name": "Bench Press", "sets": 3, "reps": 8}]}]}
-Every training day must appear in exactly one workout's "days".`;
+    out.innerHTML = `<span class="spin" aria-hidden="true"></span><span>${esc(busyText)}</span>`;
+    form.querySelectorAll('#aGo,#aUpd,#aSave').forEach(b => b.disabled = true);
     try {
       const res = await store.sample.json(prompt, { signal: ctl.signal, cache: false });
       if (!live()) return;
-      const prop = cleanProposal(res, order);
+      const prop = cleanProposal(res);
       if (!prop.workouts.length) throw { code: 'empty_plan' };
       proposal = prop;
-      out.className = 'read'; out.textContent = proposal.summary || 'Here is your week.';
+      out.className = 'read'; out.textContent = proposal.summary || 'Here is your plan.';
       drawPreview();
     } catch (err) {
       if (!live() || err?.code === 'cancelled') return;
       out.className = 'read';
       out.textContent = err?.code === 'not_granted' || err?.code === 'sampling_disabled' ? 'Claude is turned off for this page. You can still plan workouts yourself on the Schedule tab.'
         : err?.code === 'rate_limited' ? 'Claude is busy or you hit a usage limit. Try again in a little while.'
-        : 'Couldn\u2019t build a plan just now. Try again.';
-    } finally { const g = $('#aGo'); if (g && live()) g.disabled = false; }
+        : err?.code === 'refused' ? 'Claude couldn’t make a plan from that. Try describing it a different way.'
+        : 'Couldn’t make a plan just now. Try again.';
+    } finally { if (live()) form.querySelectorAll('#aGo,#aUpd,#aSave').forEach(b => b.disabled = false); }
+  }
+  function build(){
+    const ask = $('#aAsk').value.trim();
+    if (!ask) { $('#aAsk').focus(); toast('Type what kind of plan you want, or tap an idea'); return; }
+    $('#aPrev').innerHTML = '';
+    run(basePrompt(ask), 'Claude is making your plan. This can take up to a minute.');
+  }
+  function update(){
+    const tweak = $('#aTweak').value.trim(), ask = $('#aAsk').value.trim();
+    if (!tweak || !proposal) { $('#aTweak').focus(); return; }
+    const draft = JSON.stringify({ workouts: proposal.workouts.map(w => ({ name: w.name, days: w.days.map(d => DOWL[d]), exercises: w.exercises.map(e => ({ name: e.name, sets: e.sets, reps: e.reps })) })) });
+    run(basePrompt(ask || 'A workout plan.') + `
+Their current draft plan: ${draft}
+They want this change:
+<change>
+${tweak.replace(/<\/?change>/gi, '')}
+</change>
+Return the full updated plan in the same JSON format, keeping everything they didn't ask to change.`, 'Claude is updating your plan…');
   }
   function drawPreview(){
+    const weekly = proposal.workouts.some(w => w.days.length);
     const current = plans().filter(p => p.repeat === 'weekly' && !p.example && (!p.end || p.end > today()));
-    $('#aPrev').innerHTML = proposal.workouts.map(w => `<div class="card"><div class="card-head"><h3>${esc(w.name)}</h3><span class="pill">${esc(WEEK_ORDER.filter(d => w.days.includes(d)).map(d => DOW[d]).join(', '))}</span></div>
-      ${w.exercises.map(e => { const tg = targetFor(e); return `<div class="ex-line"><div class="exn"><b>${esc(e.name)}</b><span class="sub">${esc(schemeOf(e, tg))}${tg.w ? '' : tg.w === null ? ' · weight set on your first session' : ''}</span></div>${tgtHTML(tg)}<span></span></div>`; }).join('')}</div>`).join('')
-      + (current.length ? `<label class="check"><input type="checkbox" id="aReplace" checked> Stop my current weekly workouts (${esc(current.map(p => p.name || 'Workout').join(', '))}) and use this plan instead</label>` : '');
-    $('#aActs').innerHTML = `<button type="button" class="btn ghost" id="aGo">Try again</button><div class="right"><button type="button" class="btn primary" id="aSave">Add to my schedule</button></div>`;
+    $('#aPrev').innerHTML = proposal.workouts.map(w => `<div class="card"><div class="card-head"><h3>${esc(w.name)}</h3><span class="pill">${esc(w.days.length ? WEEK_ORDER.filter(d => w.days.includes(d)).map(d => DOW[d]).join(', ') : 'Today')}</span></div>
+      ${w.exercises.map(e => { const tg = targetFor(e); return `<div class="ex-line"><div class="exn"><b>${esc(e.name)}</b><span class="sub">${esc(schemeOf(e, tg))}${tg.w === null ? ' · weight set on your first session' : ''}</span></div>${tgtHTML(tg)}<span></span></div>`; }).join('')}</div>`).join('')
+      + (weekly && current.length ? `<label class="check"><input type="checkbox" id="aReplace" checked> Stop my current weekly workouts (${esc(current.map(p => p.name || 'Workout').join(', '))}) and use this plan instead</label>` : '');
+    $('#aTweakRow').hidden = false; $('#aTweak').value = '';
+    $('#aActs').innerHTML = `<button type="button" class="btn ghost" id="aGo">Start over</button><div class="right"><button type="button" class="btn primary" id="aSave">Add to my schedule</button></div>`;
     $('#aGo').onclick = build; $('#aSave').onclick = save;
   }
   async function save(){
@@ -1154,13 +1193,14 @@ Every training day must appear in exactly one workout's "days".`;
           const { id, ...d } = p; await store.put(id, { ...d, end: isDone(p, start) ? iso(addDays(new Date(), 1)) : start, updated: Date.now() });
         }
       }
-      for (const w of proposal.workouts) await store.put(newId(), { kind: 'plan', ts: Date.now(), doneDates: [], name: w.name, date: start, time: '', repeat: 'weekly',
-        days: w.days.slice().sort(), exercises: w.exercises, updated: Date.now(), source: 'claude' });
+      for (const w of proposal.workouts) await store.put(newId(), { kind: 'plan', ts: Date.now(), doneDates: [], name: w.name, date: start, time: '',
+        repeat: w.days.length ? 'weekly' : 'none', days: w.days.slice().sort(), exercises: w.exercises, updated: Date.now(), source: 'claude' });
       closeSheet(); ui.selDay = start; ui.weekStart = iso(mondayOf(new Date())); render();
-      toast('Your week is planned. Each day\u2019s lifts show on the Log tab.');
-    } catch { btn.disabled = false; btn.textContent = 'Add to my schedule'; toast('Couldn\u2019t save. Check your connection and try again.'); }
+      toast('Plan added. Each day’s lifts show on the Log tab.');
+    } catch { btn.disabled = false; btn.textContent = 'Add to my schedule'; toast('Couldn’t save. Check your connection and try again.'); }
   }
   $('#aGo').onclick = build;
+  $('#aUpd').onclick = update;
 }
 
 function planRowHTML(ex, i){
