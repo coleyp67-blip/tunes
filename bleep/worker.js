@@ -9,8 +9,8 @@ import { pipeline, env } from 'https://cdn.jsdelivr.net/npm/@huggingface/transfo
 env.allowLocalModels = false;   // always download the AI from Hugging Face (saved after the first time)
 
 // AIs to try, best first. If one won't load, we try the next.
-// "normal" is small and quick; "strong" is much better at hearing people over game noise
-// but is a bigger one-time download. gpuOnly ones are too slow without a graphics card.
+// "strong" (the default) is much better at hearing people over game noise but is a big
+// one-time download; "normal" is small and quick. gpuOnly ones are too slow without a graphics card.
 const MODELS = {
   normal: [
     { id: 'onnx-community/whisper-base_timestamped', webgpu: { encoder_model: 'fp32', decoder_model_merged: 'q4' }, wasm: 'q8' },
@@ -24,6 +24,7 @@ const MODELS = {
     { id: 'Xenova/whisper-small', webgpu: 'fp32', wasm: 'q8' },
   ],
 };
+MODELS.strong.push(...MODELS.normal);   // if no strong AI will load, fall back to the small one
 
 const loaded = {};   // level -> { asr, englishOnly, name }
 
@@ -76,7 +77,7 @@ async function load(level) {
 self.onmessage = async ({ data }) => {
   if (data.type !== 'transcribe') return;
   try {
-    const { asr, englishOnly, name } = await load(data.level || 'normal');
+    const { asr, englishOnly, name } = await load(data.level || 'strong');
     postMessage({ type: 'listening' });
     const out = await asr(data.audio, {
       return_timestamps: 'word',
