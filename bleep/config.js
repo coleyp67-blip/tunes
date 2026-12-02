@@ -3,5 +3,5 @@
 // The URL and the *publishable* (or "anon") key are meant to be public, so it's
 // fine that they're in here. NEVER put the "secret" / "service_role" key in this file.
 
-export const SUPABASE_URL = '';   // e.g. 'https://abcdefghijkl.supabase.co'
-export const SUPABASE_KEY = '';   // e.g. 'sb_publishable_...' (or the long "anon" key)
+export const SUPABASE_URL = 'https://itslcustpimqsefponnt.supabase.co';
+export const SUPABASE_KEY = 'sb_publishable_Vg5-jzAgUtUrH1sa6gn8sw_FpjQDHON';
