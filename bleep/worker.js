@@ -4,7 +4,7 @@
 // never uploaded anywhere. It sends back every word it heard plus the exact
 // second each word starts and ends.
 
-import { pipeline, env } from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.web.min.js';
+import { pipeline, env } from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js';
 
 env.allowLocalModels = false;   // always download the AI from Hugging Face (saved after the first time)
 
@@ -56,6 +56,7 @@ async function load() {
       }
     }
   }
+  if (/fetch|network/i.test(String(lastErr))) throw new Error("couldn't download the listening AI. Check your internet and try again.");
   throw lastErr || new Error('Could not load the speech AI');
 }
 

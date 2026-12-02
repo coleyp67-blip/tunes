@@ -33,6 +33,12 @@ h1{margin:0 0 2px;font-size:32px;font-weight:800;letter-spacing:-.02em}
   font-size:18px;font-weight:700;text-align:center}
 .pick small{color:var(--dim);font-weight:400;font-size:14px}
 .pick svg{width:40px;height:40px;fill:currentColor}
+/* Drag & drop: the whole page lights up while you drag a file over it */
+body.drag .pick{border-color:var(--acc);background:#2a1620}
+.dropcover{position:fixed;inset:0;z-index:10;display:none;place-items:center;
+  background:rgba(11,11,15,.85);border:3px dashed var(--acc);
+  color:var(--acc);font-size:24px;font-weight:800;pointer-events:none}
+body.drag .dropcover{display:grid}
 
 video{width:100%;max-height:60vh;border-radius:12px;background:#000;display:block}
 
@@ -73,16 +79,17 @@ a.back{color:var(--acc);text-decoration:none;font-weight:600;display:inline-bloc
 </style>
 </head>
 <body>
+<div class="dropcover">Drop your clip to bleep it</div>
 <main>
   <a class="back" href="../">‹ Tunes</a>
   <h1>Bleeper</h1>
-  <p class="sub">Pick a clip and it bleeps out the cuss words for you. Everything happens on your phone — your clips never get uploaded.</p>
+  <p class="sub">Pick a clip and it bleeps out the cuss words for you. Everything happens on your device — your clips never get uploaded.</p>
 
   <!-- 1. Pick a clip -->
   <label class="pick" id="pickBox">
     <svg viewBox="0 0 24 24"><path d="M17 10.5V7a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3.5l4 4v-11l-4 4z"/></svg>
     Choose a clip
-    <small>Video or audio from your camera roll or files</small>
+    <small>or drag and drop an MP4 (or any video / audio file) anywhere here</small>
     <input id="file" type="file" accept="video/*,audio/*" hidden>
   </label>
 
@@ -194,10 +201,29 @@ function fail(msg) {
 }
 
 // ---------- 1. Pick a clip ----------
-$('file').onchange = async () => {
-  file = $('file').files[0];
-  if (!file) return;
-  show('pickBox', false); show('err', false);
+let working = false;
+$('file').onchange = () => start($('file').files[0]);
+
+// Drag and drop a clip anywhere on the page (works any time you're not mid-way through one).
+const isClip = f => f && (/^(video|audio)\//.test(f.type) || /\.(mp4|mov|m4v|webm|mkv|m4a|mp3|wav|aac|ogg)$/i.test(f.name));
+let dragDepth = 0;
+addEventListener('dragenter', e => { e.preventDefault(); if (++dragDepth === 1 && !working) document.body.classList.add('drag'); });
+addEventListener('dragleave', e => { e.preventDefault(); if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove('drag'); } });
+addEventListener('dragover', e => e.preventDefault());
+addEventListener('drop', e => {
+  e.preventDefault(); dragDepth = 0; document.body.classList.remove('drag');
+  if (working) return;
+  const f = [...(e.dataTransfer?.files || [])].find(isClip);
+  if (f) start(f);
+  else fail("That doesn't look like a video or audio file. Try an MP4.");
+});
+
+// Start over with a new clip.
+async function start(f) {
+  if (!f || working) return;
+  working = true;
+  file = f; words = [];
+  for (const id of ['pickBox', 'err', 'review', 'opts', 'result', 'again']) show(id, false);
   $('src').src = URL.createObjectURL(file); show('srcCard');
   try {
     const audio = await getSpeechAudio(file);
@@ -208,8 +234,10 @@ $('file').onchange = async () => {
   } catch (e) {
     console.error(e);
     fail('Something went wrong: ' + (e.message || e));
+  } finally {
+    working = false;
   }
-};
+}
 
 // Pull the sound out of the clip, as 16,000 samples per second mono
 // (that's the format the speech AI wants).
@@ -218,7 +246,7 @@ async function getSpeechAudio(f) {
   const input = new Input({ source: new BlobSource(f), formats: ALL_FORMATS });
   const track = await input.getPrimaryAudioTrack();
   if (!track) throw new Error("this clip doesn't have any sound.");
-  if (!(await track.canDecode())) throw new Error("this browser can't read the sound in this clip. Try updating your phone, or use Chrome.");
+  if (!(await track.canDecode())) throw new Error("this browser can't read the sound in this clip. Try updating your browser, or use Chrome.");
   const duration = await input.computeDuration();
   audioStart = await track.getFirstTimestamp();
 
@@ -246,17 +274,17 @@ async function getSpeechAudio(f) {
 let worker = null;
 function transcribe(audio) {
   worker ??= new Worker('worker.js', { type: 'module' });
-  setStep('Loading the listening AI…', 'First time only: it downloads about 100 MB, then it’s saved on your phone. Wi-Fi recommended.');
+  setStep('Loading the listening AI…', 'First time only: it downloads about 100 MB, then it’s saved on your device. Wi-Fi recommended.');
   return new Promise((resolve, reject) => {
     worker.onmessage = ({ data }) => {
       if (data.type === 'loading') setStep('Loading the listening AI…',
-        `First time only — ${Math.round(data.loaded / 1e6)} of ${Math.round(data.total / 1e6)} MB. After this it’s saved on your phone.`,
+        `First time only — ${Math.round(data.loaded / 1e6)} of ${Math.round(data.total / 1e6)} MB. After this it’s saved on your device.`,
         data.loaded / data.total);
       else if (data.type === 'listening') setStep('Listening for cuss words…', 'Takes about as long as the clip, sometimes less.');
       else if (data.type === 'done') resolve(data.words);
       else if (data.type === 'error') reject(new Error(data.message));
     };
-    worker.onerror = e => reject(new Error(e.message || "the listening AI couldn't start."));
+    worker.onerror = e => { worker = null; reject(new Error(e.message || "the listening AI couldn't start. Check your internet and try again.")); };
     worker.postMessage({ type: 'transcribe', audio }, [audio.buffer]);
   });
 }
@@ -330,6 +358,8 @@ function bleepSample(sample, ranges) {
 }
 
 $('make').onclick = async () => {
+  if (working) return;
+  working = true;
   $('make').disabled = true; show('result', false); show('err', false);
   try {
     const ranges = bleepRanges();
@@ -343,7 +373,7 @@ $('make').onclick = async () => {
       audio: { forceTranscode: true, ...(aac ? { codec: 'aac' } : {}), process: s => bleepSample(s, ranges) },
     });
     if (conv.discardedTracks.some(d => d.track.type === 'audio') || !conv.isValid)
-      throw new Error("this browser can't save sound in a video. Try updating your phone, or use Chrome.");
+      throw new Error("this browser can't save sound in a video. Try updating your browser, or use Chrome.");
     conv.onProgress = p => setStep('Making your clean clip…', '', p);
     await conv.execute();
 
@@ -363,6 +393,7 @@ $('make').onclick = async () => {
     fail('Could not make the clip: ' + (e.message || e));
   } finally {
     $('make').disabled = false;
+    working = false;
   }
 };
 
