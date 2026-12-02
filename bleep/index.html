@@ -257,30 +257,38 @@ async function start(f) {
 async function getSpeechAudio(f) {
   setStep('Reading the clip…');
   const input = new Input({ source: new BlobSource(f), formats: ALL_FORMATS });
-  const track = await input.getPrimaryAudioTrack();
-  if (!track) throw new Error("this clip doesn't have any sound.");
-  if (!(await track.canDecode())) throw new Error("this browser can't read the sound in this clip. Try updating your browser, or use Chrome.");
+  // Game recorders often save your mic and the game sound as separate tracks,
+  // so listen to every sound track, not just the first one.
+  const tracks = [];
+  for (const t of await input.getAudioTracks()) if (await t.canDecode()) tracks.push(t);
+  if (!tracks.length) {
+    if ((await input.getAudioTracks()).length) throw new Error("this browser can't read the sound in this clip. Try updating your browser, or use Chrome.");
+    throw new Error("this clip doesn't have any sound.");
+  }
   const duration = await input.computeDuration();
-  audioStart = await track.getFirstTimestamp();
+  audioStart = Math.min(...await Promise.all(tracks.map(t => t.getFirstTimestamp())));
 
   const RATE = 16000;
   const n = Math.ceil((duration - audioStart + 1) * RATE);
-  const sum = new Float32Array(n), cnt = new Uint8Array(n);
-  for await (const { buffer, timestamp } of new AudioBufferSink(track).buffers()) {
-    const chans = [];
-    for (let c = 0; c < buffer.numberOfChannels; c++) chans.push(buffer.getChannelData(c));
-    const sr = buffer.sampleRate, base = (timestamp - audioStart) * RATE;
-    for (let i = 0; i < buffer.length; i++) {
-      const j = Math.floor(base + i * RATE / sr);
-      if (j < 0 || j >= n) continue;
-      let v = 0; for (const ch of chans) v += ch[i];
-      sum[j] += v / chans.length; if (cnt[j] < 255) cnt[j]++;
+  const mix = new Float32Array(n);
+  for (const [k, track] of tracks.entries()) {
+    const sum = new Float32Array(n), cnt = new Uint8Array(n);
+    for await (const { buffer, timestamp } of new AudioBufferSink(track).buffers()) {
+      const chans = [];
+      for (let c = 0; c < buffer.numberOfChannels; c++) chans.push(buffer.getChannelData(c));
+      const sr = buffer.sampleRate, base = (timestamp - audioStart) * RATE;
+      for (let i = 0; i < buffer.length; i++) {
+        const j = Math.floor(base + i * RATE / sr);
+        if (j < 0 || j >= n) continue;
+        let v = 0; for (const ch of chans) v += ch[i];
+        sum[j] += v / chans.length; if (cnt[j] < 255) cnt[j]++;
+      }
+      setStep('Reading the clip…', '', (k + Math.min(1, (timestamp - audioStart) / Math.max(0.1, duration - audioStart))) / tracks.length);
     }
-    setStep('Reading the clip…', '', Math.min(1, (timestamp - audioStart) / Math.max(0.1, duration - audioStart)));
+    for (let j = 0; j < n; j++) if (cnt[j]) mix[j] += sum[j] / cnt[j];
   }
-  for (let j = 0; j < n; j++) if (cnt[j]) sum[j] /= cnt[j];
   input.dispose?.();
-  return sum;
+  return mix;
 }
 
 // Send the sound to the AI in the background and get back every word + its time.
@@ -391,7 +399,7 @@ $('make').onclick = async () => {
     const aac = await canEncodeAudio('aac');
     let zero = null;   // worked out below, once we know how the new clip's clock is shifted
     const conv = await Conversion.init({
-      input, output, tracks: 'primary', showWarnings: false,
+      input, output, showWarnings: false,   // every track, so all sound tracks get bleeped
       audio: { forceTranscode: true, ...(aac ? { codec: 'aac' } : {}), process: s => {
         zero ??= s.timestamp;   // backup: the first bit of sound is where the speech clock starts
         return bleepSample(s, ranges, zero);
