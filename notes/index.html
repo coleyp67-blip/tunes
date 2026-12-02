@@ -1186,7 +1186,9 @@ const KNOWN = `Mistakes this labeler is known to make (check these first):
 2. Sharps or flats from the key signature left off: e.g. with 3 sharps, every F, C and G is sharp unless a natural sign (or the measure) says otherwise. Rename any note whose sign is wrong.
 3. Missed notes (often half or whole notes, notes on ledger lines, small grace notes): add them.
 4. Accidentals inside the measure (sharp, flat, natural signs) misread, or not carried to later notes of the same pitch in that measure.
-5. Wrong octave from miscounted ledger lines, or a clef change in the middle of a line.`;
+5. Wrong octave from miscounted ledger lines, or a clef change in the middle of a line (for example left-hand notes written high above the bass staff, or under a treble clef or 8va sign, labeled an octave too low).
+6. Chords missing a note: two or three noteheads on one stem with only one or two names.
+7. Grace notes (small notes, often slashed) with no name: add them like any other note.`;
 let dcCtl = null; state.dcPass = 0;
 $('dc-go').addEventListener('click', async () => {
   if (!sampleFn || !state.pages.length) return;
@@ -1202,7 +1204,7 @@ $('dc-go').addEventListener('click', async () => {
     // 1. build the labeled printout from the latest fixes, and picture each printed line
     $('fix-status').textContent = 'Making the newest labeled sheet…';
     const doc = await buildRows(), pdf = await pdfjsLib.getDocument({ data: doc.bytes.slice(0), disableFontFace: true }).promise;
-    const SC = 200 / 72, pages = {};
+    const SC = 300 / 72, pages = {};   // sharp enough to count ledger lines and see small grace notes
     const pageCanvas = async i => pages[i] || (pages[i] = (await render(await pdf.getPage(i + 1), SC)).c);
     lines = doc.layout.filter(Lr => Lr.top.length || Lr.bot.length);
     const lessons = state.lessons.length ? '\nThis person has also told you about these mistakes before (look for the same kind of problem):\n' + state.lessons.map(t => '- ' + t.replace(/\s+/g, ' ').slice(0, 400)).join('\n') + '\n' : '';
@@ -1210,29 +1212,39 @@ $('dc-go').addEventListener('click', async () => {
     const checkLine = async (Lr) => {
       const pc = await pageCanvas(Lr.page);
       const cx0 = Math.max(0, (Lr.x0 - 30) * SC), cx1 = Math.min(pc.width, (Lr.x1 + 8) * SC), cy0 = Math.max(0, (Lr.yTop - 4) * SC), cy1 = Math.min(pc.height, (Lr.yBot + 4) * SC);
-      const crop = document.createElement('canvas'); crop.width = Math.round(cx1 - cx0); crop.height = Math.round(cy1 - cy0);
-      crop.getContext('2d').drawImage(pc, cx0, cy0, crop.width, crop.height, 0, 0, crop.width, crop.height);
-      const pct = xpt => Math.round((xpt * SC - cx0) / (cx1 - cx0) * 100);
+      // One wide picture gets shrunk by the AI until noteheads blur, so cut the line into
+      // 2-4 overlapping pieces (left to right) and send them together in one request.
+      const W = cx1 - cx0, nSeg = Math.min(4, Math.max(1, Math.ceil(W / 1000))), ov = nSeg > 1 ? W * 0.05 : 0;
+      const segs = [];
+      for (let i = 0; i < nSeg; i++) segs.push([Math.max(cx0, cx0 + W * i / nSeg - ov), Math.min(cx1, cx0 + W * (i + 1) / nSeg + ov), cx0 + W * i / nSeg, cx0 + W * (i + 1) / nSeg]);
+      const blobs = [];
+      for (const [a, b] of segs) {
+        const c = document.createElement('canvas'); c.width = Math.round(b - a); c.height = Math.round(cy1 - cy0);
+        c.getContext('2d').drawImage(pc, a, cy0, c.width, c.height, 0, 0, c.width, c.height);
+        blobs.push(await new Promise(r => c.toBlob(r, 'image/png')));
+      }
+      // where something sits: which picture, and how far across it
+      const at = xpt => { const x = xpt * SC; let i = segs.findIndex(([, , c0, c1]) => x >= c0 && x < c1); if (i < 0) i = x < cx0 ? 0 : nSeg - 1; const [a, b] = segs[i]; return `image ${i + 1} @${Math.round((x - a) / (b - a) * 100)}%`; };
       const ids = {}; let k = 0;
+      const nm = n => n.name.replace('♯', '#').replace('♭', 'b');
       const row = (items, hand) => items.length ? `${hand}:\n  ` + items.map(it => {
-        const g = it.g.map(n => { const id = 'n' + (++k); ids[id] = n; return `${id} ${n.name.replace('♯', '#').replace('♭', 'b')} (written "${fmtName(n.name).replace('♯', '#').replace('♭', 'b')}") note@${pct(Lr.map(n.x, 0)[0])}%`; });
-        return g.length > 1 ? '[' + g.join(', ') + `] label@${pct(it.l + it.w / 2)}%` : g[0] + ` label@${pct(it.l + it.w / 2)}%`;
+        const g = it.g.map(n => { const id = 'n' + (++k); ids[id] = n; return `${id} ${nm(n)} (written "${fmtName(n.name).replace('♯', '#').replace('♭', 'b')}") note at ${at(Lr.map(n.x, 0)[0])}`; });
+        return g.length > 1 ? '[' + g.join(', ') + ']' : g[0];
       }).join('\n  ') : '';
       const key = Lr.pc.staves.find(st => st.label) || {};
-      const prompt = `You are proof-reading a labeled piano sheet (measures ${Lr.mFrom}-${Lr.mTo}). The image is one printed line of it, exactly as the user will print it: the original music, with blue note names written by a program. Blue names in the row ABOVE the music belong to the right hand (treble staff); blue names in the row BELOW belong to the left hand (bass staff). A stack of blue names means the program thinks those notes sound together (highest note on top). The grey "m.${Lr.mFrom}" is the measure number. Key signature read as ${keyText(key.key)}.
+      const prompt = `You are proof-reading a labeled piano sheet (measures ${Lr.mFrom}-${Lr.mTo}). The ${nSeg > 1 ? nSeg + ' images are ONE printed line of it, cut into ' + nSeg + ' overlapping pieces from left to right (image 1 is the left end; neighbouring pieces share a small overlap, so a note near an edge can appear in both)' : 'image is one printed line of it'}, exactly as the user will print it: the original music, with blue note names written by a program. Blue names in the row ABOVE the music belong to the right hand (treble staff); blue names in the row BELOW belong to the left hand (bass staff). A stack of blue names means the program thinks those notes sound together (highest note on top). The grey "m.${Lr.mFrom}" is the measure number. Key signature read as ${keyText(key.key)}.
 
-Every blue name the program wrote, left to right, with an id, the full name with octave (C4 = middle C), what is written on the sheet, and where the note and its label sit across the image (0% = left edge, 100% = right edge):
+Every blue name the program wrote, left to right, with an id, the full name with octave (C4 = middle C), what is written on the sheet, and where its note sits (which image, and how far across it: 0% = that image's left edge, 100% = its right edge):
 ${[row(Lr.top, 'Right hand (names above the music)'), row(Lr.bot, 'Left hand (names below the music)')].filter(Boolean).join('\n')}
 
 ${KNOWN}
 ${lessons}
-Check every blue name against the printed note it belongs to, and check that every printed notehead on the two piano staves has a name. Fix only what is clearly wrong in the image; if a spot is too unclear to be sure, leave it and say so in "unclear".
+Work through the line note by note. For each printed notehead on the two piano staves, find its clef (including any clef change part-way through the line, and any 8va / 8vb sign), count its lines and ledger lines, apply the key signature and any accidental earlier in the same measure, and compare with its blue name. Fix what is wrong. If one particular note is truly unreadable, leave it and name it in "unclear" (one short line per note, not a general remark).
 
 Answer with JSON only:
-{"edits":[{"op":"rename","id":"n4","name":"C#5"},{"op":"delete","id":"n9"},{"op":"add","hand":"bass","x_pct":62,"name":"E2"}],"changes":["Measure ${Lr.mFrom}: plain sentence per fix, e.g. left hand C changed to C#"],"unclear":["questions for the user, if any"]}
-Names: letter, optional # or b (## or bb), octave number. For "add", x_pct is where the missing note sits across the image.`;
-      const blob = await new Promise(r => crop.toBlob(r, 'image/png'));
-      const out = await sampleFn.json(prompt, { signal: dcCtl.signal, cache: false, images: [blob] });
+{"edits":[{"op":"rename","id":"n4","name":"C#5"},{"op":"delete","id":"n9"},{"op":"add","hand":"bass","image":2,"x_pct":62,"name":"E2"}],"changes":["Measure ${Lr.mFrom}: plain sentence per fix, e.g. left hand C changed to C#"],"unclear":["one specific note per entry, if any"]}
+Names: letter, optional # or b (## or bb), octave number. For "add", give the image number and how far across that image the missing note sits. Do not add names for tied continuation notes (the second note of a tie).`;
+      const out = await sampleFn.json(prompt, { signal: dcCtl.signal, cache: false, images: blobs });
       for (const ed of (out && out.edits) || []) {
         const n = ids[ed.id], P = Lr.p;
         if (ed.op === 'rename' && n) { const nm = normName(ed.name, n.name); if (nm && nm !== n.name) { n.override = nm; made++; } }
@@ -1240,13 +1252,13 @@ Names: letter, optional # or b (## or bb), octave number. For "add", x_pct is wh
         else if (ed.op === 'add' && isFinite(+ed.x_pct)) {
           const st = Lr.pc.staves.find(x => x.label && x.role === (ed.hand === 'bass' ? 'bass' : 'treble')), nm = normName(ed.name, '3');
           if (!st || !nm) continue;
-          const xpt = (cx0 + (cx1 - cx0) * (+ed.x_pct) / 100) / SC, ux = Lr.pc.x0 + (xpt - Lr.ox) / (Lr.k * Lr.s);
+          const sg = segs[Math.min(nSeg, Math.max(1, +ed.image || 1)) - 1], xpt = (sg[0] + (sg[1] - sg[0]) * (+ed.x_pct) / 100) / SC, ux = Lr.pc.x0 + (xpt - Lr.ox) / (Lr.k * Lr.s);
           const L0 = 'CDEFGAB'.indexOf(nm[0]), oct = parseInt(nm.slice(-1), 10), pos = oct * 7 + L0 - E.CLEF_BOTTOM[st.clef || 'bass'];
           P.rec.notes.push({ id: st.id + '.d' + Date.now() + made, staff: st.id, x: Math.round(ux), y: st.lines[4] - pos * st.sp / 2, pos, acc: null, manual: true, override: nm });
           made++;
         }
       }
-      ((out && out.changes) || []).forEach(c => changes.push(c));
+      ((out && out.changes) || []).filter(c => !/^no (clear )?(errors|changes|mistakes)/i.test(String(c))).forEach(c => changes.push(c));
       ((out && out.unclear) || []).forEach(q => questions.push(`Measures ${Lr.mFrom}-${Lr.mTo}: ${q}`));
     };
     // 2. check two printed lines at a time
