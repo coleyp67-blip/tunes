@@ -183,6 +183,7 @@ select{font:16px "Schibsted Grotesk",sans-serif;min-height:44px;padding:6px 10px
       <button class="btn" id="edit" aria-pressed="false">Check &amp; fix notes</button>
       <button class="btn main" id="save-pdf">Save PDF</button>
       <button class="btn" id="save-lib" hidden>Save to my library</button>
+      <button class="btn" id="dc-top">Double-check</button>
     </div>
     <section class="fixer" id="fixer" hidden aria-labelledby="fix-h">
       <h3 id="fix-h">Fix mistakes</h3>
@@ -1273,6 +1274,14 @@ Names: letter, optional # or b (## or bb), octave number. For "add", x_pct is wh
   }
 });
 
+
+// toolbar shortcut, so Double-check is always in sight
+$('dc-top').addEventListener('click', () => {
+  $('fixer').hidden = false;
+  $('fixer').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  if (!$('dc-go').disabled && sampleFn) $('dc-go').click();
+  else { $('ai-off').hidden = false; $('ai-off').animate([{ background: 'color-mix(in srgb, var(--amber) 25%, transparent)' }, { background: 'transparent' }], { duration: 1600 }); }
+});
 window.__state = state;
 }
 </script>
