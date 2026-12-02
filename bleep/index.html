@@ -77,14 +77,77 @@ label.lbl{display:block;font-size:14px;color:var(--dim);margin-bottom:6px}
 .row2:has(#share.hidden){grid-template-columns:1fr}
 .err{color:#ff8c8c}
 a.back{color:var(--acc);text-decoration:none;font-weight:600;display:inline-block;margin-bottom:8px}
+
+/* Sign in */
+.field{width:100%;height:48px;border-radius:12px;border:0;background:var(--line);padding:0 14px;font-size:16px;margin-bottom:10px;outline:none}
+.field:focus{box-shadow:0 0 0 2px var(--acc)}
+.links{display:flex;justify-content:space-between;gap:12px;margin-top:12px;font-size:15px}
+.links a{color:var(--acc);text-decoration:none;font-weight:600}
+#authMsg{margin:10px 0 0;color:var(--dim)}
+#authMsg.err{color:#ff8c8c}
+
+/* Top bar: tabs + account */
+.topbar{display:flex;align-items:center;gap:10px;margin-bottom:14px;flex-wrap:wrap}
+.tabs{display:flex;background:var(--card);border-radius:12px;padding:3px;flex:1}
+.tabs button{flex:1;border:0;background:none;border-radius:9px;height:40px;font-weight:700;color:var(--dim)}
+.tabs button.on{background:var(--line);color:var(--ink)}
+.acct{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--dim);overflow:hidden}
+#who{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:220px}
+.mini{border:0;border-radius:9px;height:36px;padding:0 12px;background:var(--line);color:var(--ink);font-weight:600;font-size:14px;flex:none}
+.mini.danger{color:#ff8c8c}
+
+/* My clips */
+.clip{border-top:1px solid var(--line);padding:12px 0}
+.clip:first-child{border-top:0}
+.clipTop{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.clipMeta{flex:1;min-width:160px}
+.clipName{font-weight:700;overflow-wrap:anywhere}
+.clipBtns{display:flex;gap:6px}
+.clip video{margin-top:10px}
+#saveMsg{margin:8px 0 0}
 </style>
+<!-- Accounts + saved clips (Supabase) -->
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.1/dist/umd/supabase.js"></script>
 </head>
 <body>
 <div class="dropcover">Drop your clip to bleep it</div>
 <main>
   <a class="back" href="../">‹ Tunes</a>
   <h1>Bleeper</h1>
-  <p class="sub">Pick a clip and it bleeps out the cuss words for you. Everything happens on your device — your clips never get uploaded.</p>
+  <p class="sub">Pick a clip and it bleeps out the cuss words for you. Clips are cleaned on your own device — only the clips you choose to save get uploaded to your account.</p>
+
+  <!-- Sign in / create account -->
+  <div class="card hidden" id="authView">
+    <p class="found" id="authTitle">Sign in</p>
+    <form id="authForm" autocomplete="on">
+      <div id="emailRow"><input class="field" id="email" type="email" placeholder="Email" autocomplete="email" required></div>
+      <div id="passRow"><input class="field" id="pass" type="password" placeholder="Password" autocomplete="current-password"></div>
+      <button class="btn" id="authGo" type="submit">Sign in</button>
+    </form>
+    <p id="authMsg"></p>
+    <div class="links">
+      <a href="#" id="toSignup">Create an account</a>
+      <a href="#" id="toSignin" class="hidden">Back to sign in</a>
+      <a href="#" id="toReset">Forgot password?</a>
+    </div>
+  </div>
+
+  <!-- Tabs + who's signed in -->
+  <div class="topbar hidden" id="topbar">
+    <div class="tabs"><button id="tabApp" class="on">Bleep a clip</button><button id="tabClips">My clips</button></div>
+    <div class="acct"><span id="who"></span><button class="mini" id="signOut">Sign out</button></div>
+  </div>
+
+  <!-- My clips -->
+  <section class="hidden" id="clipsView">
+    <div class="card">
+      <p class="found">My clips</p>
+      <p class="note" id="clipsInfo"></p>
+      <div id="clipList"></div>
+    </div>
+  </section>
+
+  <section class="hidden" id="app">
 
   <!-- 1. Pick a clip -->
   <label class="pick" id="pickBox">
@@ -130,20 +193,24 @@ a.back{color:var(--acc);text-decoration:none;font-weight:600;display:inline-bloc
   <div class="card hidden" id="result">
     <p class="found">✅ Clean clip ready</p>
     <video id="out" controls playsinline></video>
-    <div class="row2" style="margin-top:12px">
-      <button class="btn" id="share">Save / Share</button>
+    <button class="btn" id="save" style="margin-top:12px">Save to My Clips</button>
+    <p class="note" id="saveMsg"></p>
+    <div class="row2" style="margin-top:10px">
+      <button class="btn alt" id="share">Share</button>
       <a class="btn alt" id="dl" download>Download</a>
     </div>
   </div>
 
   <button class="btn alt hidden" id="again" style="margin-top:4px">Do another clip</button>
   <p class="err hidden" id="err"></p>
+  </section>
 </main>
 
 <script type="module">
 import { Input, Output, Conversion, BlobSource, BufferTarget, Mp4OutputFormat,
          AudioBufferSink, AudioSample, ALL_FORMATS, canEncodeAudio }
   from 'https://cdn.jsdelivr.net/npm/mediabunny@1.66.0/dist/bundles/mediabunny.min.mjs';
+import { saveClip, tab } from './account.js';
 
 const $ = id => document.getElementById(id);
 const show = (id, on = true) => $(id).classList.toggle('hidden', !on);
@@ -294,12 +361,14 @@ $('file').onchange = () => start($('file').files[0]);
 // Drag and drop a clip anywhere on the page (works any time you're not mid-way through one).
 const isClip = f => f && (/^(video|audio)\//.test(f.type) || /\.(mp4|mov|m4v|webm|mkv|m4a|mp3|wav|aac|ogg)$/i.test(f.name));
 let dragDepth = 0;
-addEventListener('dragenter', e => { e.preventDefault(); if (++dragDepth === 1 && !working) document.body.classList.add('drag'); });
+const signedIn = () => document.body.classList.contains('signed-in');
+addEventListener('dragenter', e => { e.preventDefault(); if (++dragDepth === 1 && !working && signedIn()) document.body.classList.add('drag'); });
 addEventListener('dragleave', e => { e.preventDefault(); if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove('drag'); } });
 addEventListener('dragover', e => e.preventDefault());
 addEventListener('drop', e => {
   e.preventDefault(); dragDepth = 0; document.body.classList.remove('drag');
-  if (working) return;
+  if (working || !signedIn()) return;
+  tab('app');
   const f = [...(e.dataTransfer?.files || [])].find(isClip);
   if (f) start(f);
   else fail("That doesn't look like a video or audio file. Try an MP4.");
@@ -507,6 +576,19 @@ $('make').onclick = async () => {
     const canShare = navigator.canShare?.({ files: [out] });
     show('share', !!canShare);
     $('share').onclick = () => navigator.share({ files: [out] }).catch(() => {});
+    // Save to the account's "My clips"
+    $('save').disabled = false; $('save').textContent = 'Save to My Clips';
+    $('saveMsg').textContent = ''; $('saveMsg').className = 'note';
+    $('save').onclick = async () => {
+      $('save').disabled = true; $('save').textContent = 'Saving…';
+      try {
+        await saveClip(out);
+        $('save').textContent = '✓ Saved to My Clips';
+      } catch (err) {
+        $('save').disabled = false; $('save').textContent = 'Save to My Clips';
+        $('saveMsg').textContent = err.message || String(err); $('saveMsg').className = 'note err';
+      }
+    };
     show('busy', false); show('result');
     $('result').scrollIntoView({ behavior: 'smooth' });
   } catch (e) {
