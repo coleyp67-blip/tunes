@@ -153,6 +153,17 @@ const ANYWHERE = ['fuck','fuk','fck','phuck','shit','bitch','cunt','nigg','fagg'
 // "Exact" words only count when they're the whole word (so "class" or "hello" are fine).
 const EXACT = ['ass','asses','arse','dick','dicks','cock','cocks','fag','fags','prick','pricks',
   'piss','hoe','hoes','tit','bollocks','skank','dyke','kys'];
+// Racial slurs — always bleeped. Long/unusual ones are caught anywhere in a word,
+// short ones only as a whole word (so "spice", "japan", "raccoon" are fine).
+const RACIAL_ANYWHERE = ['nigg','wetback','beaner','raghead','towelhead','sandnig','jigaboo','pickaninny',
+  'zipperhead','junglebunn','porchmonk','redskin','halfbreed','golliwog','coonass','cameljock','tarbab',
+  'chinaman','mulatto','squaw','gypped','gyppo','nword'];
+const RACIAL_EXACT = ['nig','niga','negro','negroe','coon','spic','spick','gook','kike','chink','jap','wop','wog',
+  'dago','paki','yid','heeb','hymie','gyp','abo','abbo','sambo','darkie','darky','honky','honkie',
+  'cracker','whitey','gringo'];
+// Two-word slurs, checked across neighbouring words.
+const RACIAL_PHRASES = ['porchmonkey','junglebunny','cameljockey','tarbaby','uncletom','nword'];
+
 // Mild words — on by default, but you can switch them off.
 const MILD = ['damn','damned','damnit','hell','crap','crappy','pissed','screw','sucks','bloody','frickin','freaking','frick'];
 
@@ -160,8 +171,10 @@ const clean = s => s.toLowerCase().replace(/[^a-z*]/g, '');
 function isCuss(word, mild, extra) {
   const w = clean(word);
   if (!w) return false;
-  if (w.includes('*')) return true;   // the AI sometimes writes "f***" itself
-  if (ANYWHERE.some(x => w.includes(x)) || EXACT.includes(w)) return true;
+  if (/[a-z]\*/.test(w)) return true;   // the AI sometimes writes "f***" or "n****" itself
+  const single = w.replace(/s$/, '');   // "chinks" -> "chink"
+  if (ANYWHERE.some(x => w.includes(x)) || EXACT.includes(w) || EXACT.includes(single)) return true;
+  if (RACIAL_ANYWHERE.some(x => w.includes(x)) || RACIAL_EXACT.includes(w) || RACIAL_EXACT.includes(single)) return true;
   if (mild && MILD.includes(w)) return true;
   return extra.some(x => x && w.startsWith(x));
 }
@@ -292,7 +305,13 @@ function transcribe(audio) {
 // ---------- 3. Review ----------
 function autoFlag() {
   const mild = $('mild').checked, extra = extraWords();
-  for (const w of words) w.bad = w.manual ?? isCuss(w.text, mild, extra);
+  const auto = words.map(w => isCuss(w.text, mild, extra));
+  // Two-word slurs ("porch monkey"): flag both words.
+  for (let i = 0; i + 1 < words.length; i++) {
+    const pair = clean(words[i].text) + clean(words[i + 1].text);
+    if (RACIAL_PHRASES.some(x => pair.includes(x))) auto[i] = auto[i + 1] = true;
+  }
+  words.forEach((w, i) => { w.bad = w.manual ?? auto[i]; });
   renderWords();
 }
 function renderWords() {
@@ -305,7 +324,7 @@ function renderWords() {
     b.onclick = () => {
       w.manual = !w.bad; w.bad = w.manual;
       b.classList.toggle('bad', w.bad); updateCount();
-      $('src').currentTime = Math.max(0, w.start + audioStart - 0.3);  // jump the preview there
+      $('src').currentTime = Math.max(0, w.start - 0.3);  // jump the preview there
     };
     box.appendChild(b);
   });
@@ -316,11 +335,11 @@ function updateCount() {
   $('found').textContent = n ? `🤬 ${n} word${n === 1 ? '' : 's'} to bleep` : '😇 No cuss words found';
 }
 
-// The time ranges to bleep, in seconds. A little padding on each side
-// because the AI's timing is close but not perfect.
+// The time ranges to bleep, in seconds from the start of the clip's sound.
+// A little padding on each side because the AI's timing is close but not perfect.
 function bleepRanges() {
-  const PAD = 0.06, r = [];
-  for (const w of words) if (w.bad) r.push([Math.max(0, w.start - PAD) + audioStart, w.end + PAD + audioStart]);
+  const PAD = 0.1, r = [];
+  for (const w of words) if (w.bad) r.push([Math.max(0, w.start - PAD), w.end + PAD]);
   r.sort((a, b) => a[0] - b[0]);
   const merged = [];
   for (const x of r) {
@@ -333,8 +352,10 @@ function bleepRanges() {
 // ---------- 4. Make the clean clip ----------
 // The video picture is copied over untouched (fast, no quality loss);
 // only the sound is rebuilt with the bleeps in it.
-function bleepSample(sample, ranges) {
-  const sr = sample.sampleRate, n = sample.numberOfFrames, t0 = sample.timestamp, t1 = t0 + n / sr;
+// `zero` is where the clip's sound starts on the new clip's timeline. Clips cut by
+// recording apps often don't start their clock at 0, so we can't assume it.
+function bleepSample(sample, ranges, zero) {
+  const sr = sample.sampleRate, n = sample.numberOfFrames, t0 = sample.timestamp - zero, t1 = t0 + n / sr;
   const hits = ranges.filter(r => r[1] > t0 && r[0] < t1);
   if (!hits.length) return sample;
   const ch = sample.numberOfChannels;
@@ -354,7 +375,7 @@ function bleepSample(sample, ranges) {
       for (let c = 0; c < ch; c++) { const k = c * n + i; data[k] = data[k] * (1 - env) + tone; }
     }
   }
-  return new AudioSample({ data, format: 'f32-planar', numberOfChannels: ch, sampleRate: sr, timestamp: t0 });
+  return new AudioSample({ data, format: 'f32-planar', numberOfChannels: ch, sampleRate: sr, timestamp: sample.timestamp });
 }
 
 $('make').onclick = async () => {
@@ -368,10 +389,17 @@ $('make').onclick = async () => {
     const hasVideo = !!(await input.getPrimaryVideoTrack());
     const output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target: new BufferTarget() });
     const aac = await canEncodeAudio('aac');
+    let zero = null;   // worked out below, once we know how the new clip's clock is shifted
     const conv = await Conversion.init({
       input, output, tracks: 'primary', showWarnings: false,
-      audio: { forceTranscode: true, ...(aac ? { codec: 'aac' } : {}), process: s => bleepSample(s, ranges) },
+      audio: { forceTranscode: true, ...(aac ? { codec: 'aac' } : {}), process: s => {
+        zero ??= s.timestamp;   // backup: the first bit of sound is where the speech clock starts
+        return bleepSample(s, ranges, zero);
+      } },
     });
+    // The converter shifts every timestamp by this much (e.g. a clip whose clock starts at 10s
+    // gets moved to start at 0). Use it to line the bleeps up exactly.
+    if (typeof conv._timestampOffset === 'number') zero = audioStart + conv._timestampOffset;
     if (conv.discardedTracks.some(d => d.track.type === 'audio') || !conv.isValid)
       throw new Error("this browser can't save sound in a video. Try updating your browser, or use Chrome.");
     conv.onProgress = p => setStep('Making your clean clip…', '', p);
