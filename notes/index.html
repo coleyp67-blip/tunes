@@ -1209,50 +1209,61 @@ $('dc-go').addEventListener('click', async () => {
     lines = doc.layout.filter(Lr => Lr.top.length || Lr.bot.length);
     const lessons = state.lessons.length ? '\nThis person has also told you about these mistakes before (look for the same kind of problem):\n' + state.lessons.map(t => '- ' + t.replace(/\s+/g, ' ').slice(0, 400)).join('\n') + '\n' : '';
     show();
+    // the ORIGINAL upload, rendered large, for reading the notes themselves (no blue letters in the way)
+    const opdf = await pdfjsLib.getDocument({ data: state.pdfBytes.slice(0), disableFontFace: true }).promise, OZ = 1.6, origPages = {};
+    const origCanvas = async (p) => origPages[p.rec.page] || (origPages[p.rec.page] = (await render(await opdf.getPage(p.rec.page), p.dpi * OZ / 72)).c);
     const checkLine = async (Lr) => {
-      const pc = await pageCanvas(Lr.page);
-      const cx0 = Math.max(0, (Lr.x0 - 30) * SC), cx1 = Math.min(pc.width, (Lr.x1 + 8) * SC), cy0 = Math.max(0, (Lr.yTop - 4) * SC), cy1 = Math.min(pc.height, (Lr.yBot + 4) * SC);
-      // One wide picture gets shrunk by the AI until noteheads blur, so cut the line into
-      // 2-4 overlapping pieces (left to right) and send them together in one request.
-      const W = cx1 - cx0, nSeg = Math.min(4, Math.max(1, Math.ceil(W / 1000))), ov = nSeg > 1 ? W * 0.05 : 0;
-      const segs = [];
-      for (let i = 0; i < nSeg; i++) segs.push([Math.max(cx0, cx0 + W * i / nSeg - ov), Math.min(cx1, cx0 + W * (i + 1) / nSeg + ov), cx0 + W * i / nSeg, cx0 + W * (i + 1) / nSeg]);
-      const blobs = [];
+      const P = Lr.p, pcv = await pageCanvas(Lr.page), oc = await origCanvas(P);
+      // picture 1: the labeled line as it prints, scaled to a sensible size, for orientation
+      const lx0 = Math.max(0, (Lr.x0 - 30) * SC), lx1 = Math.min(pcv.width, (Lr.x1 + 8) * SC), ly0 = Math.max(0, (Lr.yTop - 4) * SC), ly1 = Math.min(pcv.height, (Lr.yBot + 4) * SC);
+      const lk = Math.min(1, 1600 / (lx1 - lx0)), lab = document.createElement('canvas');
+      lab.width = Math.round((lx1 - lx0) * lk); lab.height = Math.round((ly1 - ly0) * lk);
+      lab.getContext('2d').drawImage(pcv, lx0, ly0, lx1 - lx0, ly1 - ly0, 0, 0, lab.width, lab.height);
+      // pictures 2+: the original music of this line, zoomed in and cut into overlapping pieces
+      const corners = [[Lr.pc.x0, Lr.pc.y0], [Lr.pc.x1, Lr.pc.y0], [Lr.pc.x0, Lr.pc.y1], [Lr.pc.x1, Lr.pc.y1]].map(([x, y]) => unrot(P, x, y));
+      const ox0 = Math.max(0, Math.min(...corners.map(c => c[0])) * OZ), ox1 = Math.min(oc.width, Math.max(...corners.map(c => c[0])) * OZ);
+      const oy0 = Math.max(0, Math.min(...corners.map(c => c[1])) * OZ), oy1 = Math.min(oc.height, Math.max(...corners.map(c => c[1])) * OZ);
+      const W = ox1 - ox0, nSeg = Math.min(3, Math.max(1, Math.ceil(W / 1100))), ov = nSeg > 1 ? W * 0.05 : 0, segs = [];
+      for (let i = 0; i < nSeg; i++) segs.push([Math.max(ox0, ox0 + W * i / nSeg - ov), Math.min(ox1, ox0 + W * (i + 1) / nSeg + ov), ox0 + W * i / nSeg, ox0 + W * (i + 1) / nSeg]);
+      const blobs = [await new Promise(r => lab.toBlob(r, 'image/png'))];
       for (const [a, b] of segs) {
-        const c = document.createElement('canvas'); c.width = Math.round(b - a); c.height = Math.round(cy1 - cy0);
-        c.getContext('2d').drawImage(pc, a, cy0, c.width, c.height, 0, 0, c.width, c.height);
+        const c = document.createElement('canvas'); c.width = Math.round(b - a); c.height = Math.round(oy1 - oy0);
+        const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+        g.drawImage(oc, a, oy0, c.width, c.height, 0, 0, c.width, c.height);
         blobs.push(await new Promise(r => c.toBlob(r, 'image/png')));
       }
-      // where something sits: which picture, and how far across it
-      const at = xpt => { const x = xpt * SC; let i = segs.findIndex(([, , c0, c1]) => x >= c0 && x < c1); if (i < 0) i = x < cx0 ? 0 : nSeg - 1; const [a, b] = segs[i]; return `image ${i + 1} @${Math.round((x - a) / (b - a) * 100)}%`; };
+      const at = n => { const X = unrot(P, n.x, n.y)[0] * OZ; let i = segs.findIndex(([, , c0, c1]) => X >= c0 && X < c1); if (i < 0) i = X < ox0 ? 0 : nSeg - 1; const [a, b] = segs[i]; return `image ${i + 2} @${Math.round((X - a) / (b - a) * 100)}%`; };
       const ids = {}; let k = 0;
       const nm = n => n.name.replace('♯', '#').replace('♭', 'b');
       const row = (items, hand) => items.length ? `${hand}:\n  ` + items.map(it => {
-        const g = it.g.map(n => { const id = 'n' + (++k); ids[id] = n; return `${id} ${nm(n)} (written "${fmtName(n.name).replace('♯', '#').replace('♭', 'b')}") note at ${at(Lr.map(n.x, 0)[0])}`; });
+        const g = it.g.map(n => { const id = 'n' + (++k); ids[id] = n; return `${id} ${nm(n)} (written "${fmtName(n.name).replace('♯', '#').replace('♭', 'b')}") at ${at(n)}`; });
         return g.length > 1 ? '[' + g.join(', ') + ']' : g[0];
       }).join('\n  ') : '';
       const key = Lr.pc.staves.find(st => st.label) || {};
-      const prompt = `You are proof-reading a labeled piano sheet (measures ${Lr.mFrom}-${Lr.mTo}). The ${nSeg > 1 ? nSeg + ' images are ONE printed line of it, cut into ' + nSeg + ' overlapping pieces from left to right (image 1 is the left end; neighbouring pieces share a small overlap, so a note near an edge can appear in both)' : 'image is one printed line of it'}, exactly as the user will print it: the original music, with blue note names written by a program. Blue names in the row ABOVE the music belong to the right hand (treble staff); blue names in the row BELOW belong to the left hand (bass staff). A stack of blue names means the program thinks those notes sound together (highest note on top). The grey "m.${Lr.mFrom}" is the measure number. Key signature read as ${keyText(key.key)}.
+      const segNote = nSeg > 1 ? `Images 2-${nSeg + 1} are the ORIGINAL music of this line as the user uploaded it, without labels, zoomed in and cut into ${nSeg} overlapping pieces from left to right (image 2 is the left end; neighbouring pieces overlap a little).` : 'Image 2 is the ORIGINAL music of this line as the user uploaded it, without labels, zoomed in.';
+      const prompt = `You are proof-reading note names for one line of piano sheet music (measures ${Lr.mFrom}-${Lr.mTo}).
+Image 1 is the labeled printout of this line: the music with blue note names a program wrote (right-hand / treble names in a row ABOVE the music, left-hand / bass names in a row BELOW; a stack of names means notes the program thinks sound together, highest on top). Use it only to see which name belongs to which note.
+${segNote} Read the actual notes from these zoomed originals. Key signature read as ${keyText(key.key)}.
 
-Every blue name the program wrote, left to right, with an id, the full name with octave (C4 = middle C), what is written on the sheet, and where its note sits (which image, and how far across it: 0% = that image's left edge, 100% = its right edge):
-${[row(Lr.top, 'Right hand (names above the music)'), row(Lr.bot, 'Left hand (names below the music)')].filter(Boolean).join('\n')}
+Every name the program wrote, left to right, with an id, the full name with octave (C4 = middle C), what is printed on the sheet, and where its note sits in the zoomed originals (image number, and how far across that image: 0% = its left edge, 100% = its right edge):
+${[row(Lr.top, 'Right hand (treble staff)'), row(Lr.bot, 'Left hand (bass staff)')].filter(Boolean).join('\n')}
 
 ${KNOWN}
 ${lessons}
-Work through the line note by note. For each printed notehead on the two piano staves, find its clef (including any clef change part-way through the line, and any 8va / 8vb sign), count its lines and ledger lines, apply the key signature and any accidental earlier in the same measure, and compare with its blue name. Fix what is wrong. If one particular note is truly unreadable, leave it and name it in "unclear" (one short line per note, not a general remark).
+Work through the zoomed originals note by note. For each printed notehead on the two piano staves, find its clef (including any clef change part-way through the line, and any 8va / 8vb sign), count its lines and ledger lines, apply the key signature and any accidental earlier in the same measure, and compare with its name. Fix what is wrong. If one particular note is truly unreadable, leave it and name it in "unclear" (one short line per note, not a general remark).
 
 Answer with JSON only:
 {"edits":[{"op":"rename","id":"n4","name":"C#5"},{"op":"delete","id":"n9"},{"op":"add","hand":"bass","image":2,"x_pct":62,"name":"E2"}],"changes":["Measure ${Lr.mFrom}: plain sentence per fix, e.g. left hand C changed to C#"],"unclear":["one specific note per entry, if any"]}
-Names: letter, optional # or b (## or bb), octave number. For "add", give the image number and how far across that image the missing note sits. Do not add names for tied continuation notes (the second note of a tie).`;
+Names: letter, optional # or b (## or bb), octave number. For "add", give the zoomed-original image number (2 or higher) and how far across it the missing note sits. Do not add names for tied continuation notes (the second note of a tie).`;
       const out = await sampleFn.json(prompt, { signal: dcCtl.signal, cache: false, images: blobs });
       for (const ed of (out && out.edits) || []) {
-        const n = ids[ed.id], P = Lr.p;
+        const n = ids[ed.id];
         if (ed.op === 'rename' && n) { const nm = normName(ed.name, n.name); if (nm && nm !== n.name) { n.override = nm; made++; } }
         else if (ed.op === 'delete' && n) { const arr = P.rec.notes, i = arr.indexOf(n); if (i >= 0) { arr.splice(i, 1); made++; } }
         else if (ed.op === 'add' && isFinite(+ed.x_pct)) {
           const st = Lr.pc.staves.find(x => x.label && x.role === (ed.hand === 'bass' ? 'bass' : 'treble')), nm = normName(ed.name, '3');
           if (!st || !nm) continue;
-          const sg = segs[Math.min(nSeg, Math.max(1, +ed.image || 1)) - 1], xpt = (sg[0] + (sg[1] - sg[0]) * (+ed.x_pct) / 100) / SC, ux = Lr.pc.x0 + (xpt - Lr.ox) / (Lr.k * Lr.s);
+          const sg = segs[Math.min(nSeg, Math.max(1, (+ed.image || 2) - 1)) - 1], Xo = (sg[0] + (sg[1] - sg[0]) * (+ed.x_pct) / 100) / OZ, ux = rot(P, Xo, unrot(P, 0, (st.lines[0] + st.lines[4]) / 2)[1])[0];
           const L0 = 'CDEFGAB'.indexOf(nm[0]), oct = parseInt(nm.slice(-1), 10), pos = oct * 7 + L0 - E.CLEF_BOTTOM[st.clef || 'bass'];
           P.rec.notes.push({ id: st.id + '.d' + Date.now() + made, staff: st.id, x: Math.round(ux), y: st.lines[4] - pos * st.sp / 2, pos, acc: null, manual: true, override: nm });
           made++;
