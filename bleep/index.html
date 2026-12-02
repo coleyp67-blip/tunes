@@ -108,6 +108,9 @@ a.back{color:var(--acc);text-decoration:none;font-weight:600;display:inline-bloc
     <p class="found" id="found"></p>
     <p class="note">Pink words get bleeped. Tap any word to bleep it or un-bleep it.</p>
     <div class="words" id="words"></div>
+    <p class="note" id="heard"></p>
+    <button class="btn alt" id="strong" style="margin-top:10px">Missed some? Try the stronger AI</button>
+    <p class="note" id="strongNote">Much better at hearing people over game noise. One-time download of a few hundred MB, and slower to listen.</p>
   </div>
 
   <div class="card hidden opts" id="opts">
@@ -239,11 +242,8 @@ async function start(f) {
   for (const id of ['pickBox', 'err', 'review', 'opts', 'result', 'again']) show(id, false);
   $('src').src = URL.createObjectURL(file); show('srcCard');
   try {
-    const audio = await getSpeechAudio(file);
-    words = await transcribe(audio);
-    words.forEach(w => { w.manual = null; });
-    autoFlag();
-    show('busy', false); show('review'); show('opts'); show('again');
+    speechAudio = await getSpeechAudio(file);
+    await listen('normal');
   } catch (e) {
     console.error(e);
     fail('Something went wrong: ' + (e.message || e));
@@ -291,22 +291,45 @@ async function getSpeechAudio(f) {
   return mix;
 }
 
+// Run the AI on the clip's sound and show what it heard.
+let speechAudio = null;
+async function listen(level) {
+  for (const id of ['review', 'opts', 'result', 'again']) show(id, false);
+  const { words: heard, model } = await transcribe(speechAudio, level);
+  words = heard;
+  words.forEach(w => { w.manual = null; });
+  autoFlag();
+  $('heard').textContent = `The AI heard ${words.length} word${words.length === 1 ? '' : 's'}` +
+    (level === 'strong' ? ' using the stronger AI.' : '.') + ` (${model})`;
+  show('strong', level !== 'strong'); show('strongNote', level !== 'strong');
+  show('busy', false); show('review'); show('opts'); show('again');
+}
+$('strong').onclick = async () => {
+  if (working || !speechAudio) return;
+  working = true; show('err', false);
+  try { await listen('strong'); }
+  catch (e) { console.error(e); fail('Something went wrong: ' + (e.message || e)); show('review'); show('opts'); }
+  finally { working = false; }
+};
+
 // Send the sound to the AI in the background and get back every word + its time.
 let worker = null;
-function transcribe(audio) {
+function transcribe(audio, level) {
   worker ??= new Worker('worker.js', { type: 'module' });
-  setStep('Loading the listening AI…', 'First time only: it downloads about 100 MB, then it’s saved on your device. Wi-Fi recommended.');
+  setStep('Loading the listening AI…', level === 'strong'
+    ? 'First time only: the stronger AI is a bigger download (a few hundred MB). After that it’s saved on your device.'
+    : 'First time only: it downloads about 100 MB, then it’s saved on your device. Wi-Fi recommended.');
   return new Promise((resolve, reject) => {
     worker.onmessage = ({ data }) => {
       if (data.type === 'loading') setStep('Loading the listening AI…',
         `First time only — ${Math.round(data.loaded / 1e6)} of ${Math.round(data.total / 1e6)} MB. After this it’s saved on your device.`,
         data.loaded / data.total);
       else if (data.type === 'listening') setStep('Listening for cuss words…', 'Takes about as long as the clip, sometimes less.');
-      else if (data.type === 'done') resolve(data.words);
+      else if (data.type === 'done') resolve(data);
       else if (data.type === 'error') reject(new Error(data.message));
     };
     worker.onerror = e => { worker = null; reject(new Error(e.message || "the listening AI couldn't start. Check your internet and try again.")); };
-    worker.postMessage({ type: 'transcribe', audio }, [audio.buffer]);
+    worker.postMessage({ type: 'transcribe', audio, level });   // copied, so we can run it again
   });
 }
 
