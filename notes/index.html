@@ -186,6 +186,7 @@ select{font:16px "Schibsted Grotesk",sans-serif;min-height:44px;padding:6px 10px
     </div>
     <section class="fixer" id="fixer" hidden aria-labelledby="fix-h">
       <h3 id="fix-h">Fix mistakes</h3>
+      <p class="help" id="ai-off" hidden><b>AI fixes aren’t turned on yet.</b> The site owner adds a Claude API key in Supabase (Edge Functions → Secrets → <code>ANTHROPIC_API_KEY</code>); then Double-check and Fix it start working. You can still fix notes yourself with <b>Check &amp; fix notes</b>.</p>
       <p class="help"><b>Or fix it in your own words:</b> list everything that looks wrong, in any order and any words. Say where it is (page, line, measure, left or right hand, which note) and what it should be. Claude matches your words to the notes and fixes the labels.</p>
       <textarea id="fix-text" rows="4" placeholder="e.g. Page 2, line 1: the stacked names over the fast run are wrong, there is only one note each, keep the top name. Measure 6, left hand, the C should be C sharp. Line 3 the last bass note is missing, it's an E."></textarea>
       <div class="dc">
@@ -1020,8 +1021,10 @@ async function checkAI() {
   try {
     const r = await fetch(CFG.SUPABASE_URL + '/functions/v1/claude', { headers: { apikey: CFG.SUPABASE_KEY, Authorization: 'Bearer ' + CFG.SUPABASE_KEY } });
     const j = await r.json();
-    if (j && j.ready) { sampleFn = makeSampler(); $('fixer').hidden = false; }
-  } catch (e) { /* function not deployed: AI buttons stay hidden */ }
+    if (j && j.ready) { sampleFn = makeSampler(); $('fixer').hidden = false; $('ai-off').hidden = true; $('dc-go').disabled = false; $('fix-go').disabled = false; return; }
+  } catch (e) { /* function not reachable */ }
+  // show the box anyway, so people can see Double-check exists and how to turn it on
+  $('fixer').hidden = false; $('ai-off').hidden = false; $('dc-go').disabled = true; $('fix-go').disabled = true;
 }
 const blobB64 = b => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1]); r.onerror = rej; r.readAsDataURL(b); });
 function makeSampler() {
