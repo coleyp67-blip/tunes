@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0b0f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Bleeper">
+<link rel="apple-touch-icon" href="../apple-touch-icon.png">
+<title>Bleeper</title>
+<style>
+/* ---------- Colors (same look as Tunes) ---------- */
+:root{
+  --bg:#0b0b0f; --card:#17171d; --line:#24242c; --ink:#f4f4f6; --dim:#9a9aa6;
+  --acc:#ff4d6d; --ok:#3ddc97;
+  --top:env(safe-area-inset-top); --bot:env(safe-area-inset-bottom);
+}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--ink);
+  font:16px/1.45 -apple-system,BlinkMacSystemFont,system-ui,sans-serif}
+button,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+main{max-width:640px;margin:0 auto;padding:calc(var(--top) + 16px) 16px calc(40px + var(--bot))}
+h1{margin:0 0 2px;font-size:32px;font-weight:800;letter-spacing:-.02em}
+.sub{margin:0 0 18px;color:var(--dim)}
+.card{background:var(--card);border-radius:16px;padding:16px;margin-bottom:14px}
+.hidden{display:none!important}
+
+/* Big "pick a clip" button */
+.pick{display:flex;flex-direction:column;align-items:center;gap:6px;width:100%;padding:34px 16px;
+  border:2px dashed #3a3a46;border-radius:16px;background:var(--card);color:var(--acc);
+  font-size:18px;font-weight:700;text-align:center}
+.pick small{color:var(--dim);font-weight:400;font-size:14px}
+.pick svg{width:40px;height:40px;fill:currentColor}
+
+video{width:100%;max-height:60vh;border-radius:12px;background:#000;display:block}
+
+/* Progress */
+.step{font-weight:600}
+.note{color:var(--dim);font-size:14px;margin:4px 0 0}
+.bar{height:8px;border-radius:4px;background:var(--line);margin-top:12px;overflow:hidden}
+.bar i{display:block;height:100%;width:0;background:var(--acc);transition:width .2s}
+.bar.spin i{width:30%!important;animation:spin 1.2s infinite ease-in-out}
+@keyframes spin{0%{transform:translateX(-100%)}100%{transform:translateX(340%)}}
+
+/* Transcript words */
+.found{font-size:20px;font-weight:800;margin:0 0 4px}
+.words{display:flex;flex-wrap:wrap;gap:4px;margin-top:12px;max-height:46vh;overflow-y:auto;padding:2px}
+.w{border:0;border-radius:8px;padding:4px 7px;background:var(--line);color:var(--ink);font-size:15px}
+.w.bad{background:var(--acc);color:#fff;font-weight:700}
+.empty{color:var(--dim)}
+
+/* Options */
+.opts{display:grid;gap:12px}
+.seg{display:grid;grid-template-columns:1fr 1fr;background:var(--line);border-radius:10px;padding:3px}
+.seg button{border:0;background:none;border-radius:8px;height:38px;font-weight:600;color:var(--dim)}
+.seg button.on{background:var(--card);color:var(--ink)}
+.chk{display:flex;align-items:center;gap:10px}
+.chk input{width:22px;height:22px;accent-color:var(--acc);flex:none}
+textarea{width:100%;min-height:44px;border-radius:10px;border:0;background:var(--line);padding:10px;resize:vertical}
+label.lbl{display:block;font-size:14px;color:var(--dim);margin-bottom:6px}
+
+/* Buttons */
+.btn{width:100%;height:52px;border:0;border-radius:14px;background:var(--acc);color:#fff;
+  font-size:17px;font-weight:700;display:flex;align-items:center;justify-content:center;gap:8px;text-decoration:none}
+.btn.alt{background:var(--card);color:var(--acc)}
+.btn:disabled{opacity:.5}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.row2:has(#share.hidden){grid-template-columns:1fr}
+.err{color:#ff8c8c}
+a.back{color:var(--acc);text-decoration:none;font-weight:600;display:inline-block;margin-bottom:8px}
+</style>
+</head>
+<body>
+<main>
+  <a class="back" href="../">‹ Tunes</a>
+  <h1>Bleeper</h1>
+  <p class="sub">Pick a clip and it bleeps out the cuss words for you. Everything happens on your phone — your clips never get uploaded.</p>
+
+  <!-- 1. Pick a clip -->
+  <label class="pick" id="pickBox">
+    <svg viewBox="0 0 24 24"><path d="M17 10.5V7a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3.5l4 4v-11l-4 4z"/></svg>
+    Choose a clip
+    <small>Video or audio from your camera roll or files</small>
+    <input id="file" type="file" accept="video/*,audio/*" hidden>
+  </label>
+
+  <!-- Original clip preview -->
+  <div class="card hidden" id="srcCard"><video id="src" controls playsinline></video></div>
+
+  <!-- 2. Working… -->
+  <div class="card hidden" id="busy">
+    <div class="step" id="step">Getting ready…</div>
+    <p class="note" id="stepNote"></p>
+    <div class="bar" id="bar"><i id="barFill"></i></div>
+  </div>
+
+  <!-- 3. Review the words -->
+  <div class="card hidden" id="review">
+    <p class="found" id="found"></p>
+    <p class="note">Pink words get bleeped. Tap any word to bleep it or un-bleep it.</p>
+    <div class="words" id="words"></div>
+  </div>
+
+  <div class="card hidden opts" id="opts">
+    <div class="seg" id="mode">
+      <button data-m="bleep" class="on">🔊 Bleep</button>
+      <button data-m="mute">🔇 Silence</button>
+    </div>
+    <label class="chk"><input type="checkbox" id="mild" checked> Also bleep mild words (damn, hell, crap…)</label>
+    <div>
+      <label class="lbl" for="extra">Extra words to always bleep (separate with commas)</label>
+      <textarea id="extra" placeholder="e.g. a friend's nickname"></textarea>
+    </div>
+    <button class="btn" id="make">Make clean clip</button>
+  </div>
+
+  <!-- 4. Result -->
+  <div class="card hidden" id="result">
+    <p class="found">✅ Clean clip ready</p>
+    <video id="out" controls playsinline></video>
+    <div class="row2" style="margin-top:12px">
+      <button class="btn" id="share">Save / Share</button>
+      <a class="btn alt" id="dl" download>Download</a>
+    </div>
+  </div>
+
+  <button class="btn alt hidden" id="again" style="margin-top:4px">Do another clip</button>
+  <p class="err hidden" id="err"></p>
+</main>
+
+<script type="module">
+import { Input, Output, Conversion, BlobSource, BufferTarget, Mp4OutputFormat,
+         AudioBufferSink, AudioSample, ALL_FORMATS, canEncodeAudio }
+  from 'https://cdn.jsdelivr.net/npm/mediabunny@1.66.0/dist/bundles/mediabunny.min.mjs';
+
+const $ = id => document.getElementById(id);
+const show = (id, on = true) => $(id).classList.toggle('hidden', !on);
+
+// ---------- The cuss word list ----------
+// "Anywhere" words get caught even inside bigger words (like "motherf***er").
+const ANYWHERE = ['fuck','fuk','fck','phuck','shit','bitch','cunt','nigg','fagg','asshole','arsehole',
+  'bullshit','dumbass','jackass','badass','smartass','dickhead','pussy','whore','slut','bastard',
+  'goddamn','godamn','dammit','wank','twat','retard','cocksuck','douche','tits'];
+// "Exact" words only count when they're the whole word (so "class" or "hello" are fine).
+const EXACT = ['ass','asses','arse','dick','dicks','cock','cocks','fag','fags','prick','pricks',
+  'piss','hoe','hoes','tit','bollocks','skank','dyke','kys'];
+// Mild words — on by default, but you can switch them off.
+const MILD = ['damn','damned','damnit','hell','crap','crappy','pissed','screw','sucks','bloody','frickin','freaking','frick'];
+
+const clean = s => s.toLowerCase().replace(/[^a-z*]/g, '');
+function isCuss(word, mild, extra) {
+  const w = clean(word);
+  if (!w) return false;
+  if (w.includes('*')) return true;   // the AI sometimes writes "f***" itself
+  if (ANYWHERE.some(x => w.includes(x)) || EXACT.includes(w)) return true;
+  if (mild && MILD.includes(w)) return true;
+  return extra.some(x => x && w.startsWith(x));
+}
+
+// ---------- Remember settings ----------
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('bleeper.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('bleeper.' + k, JSON.stringify(v)); } catch {} },
+};
+let mode = store.get('mode', 'bleep');
+$('mild').checked = store.get('mild', true);
+$('extra').value = store.get('extra', '');
+const extraWords = () => $('extra').value.split(',').map(clean).filter(Boolean);
+
+function setMode(m) {
+  mode = m; store.set('mode', m);
+  for (const b of $('mode').children) b.classList.toggle('on', b.dataset.m === m);
+}
+setMode(mode);
+$('mode').onclick = e => { if (e.target.dataset.m) setMode(e.target.dataset.m); };
+$('mild').onchange = () => { store.set('mild', $('mild').checked); autoFlag(); };
+$('extra').oninput = () => { store.set('extra', $('extra').value); autoFlag(); };
+
+// ---------- State ----------
+let file = null;      // the clip you picked
+let words = [];       // [{text, start, end, bad, manual}]
+let audioStart = 0;   // where the sound starts inside the clip (seconds)
+let outUrl = null;
+
+function setStep(text, note = '', pct = null) {
+  show('busy'); $('step').textContent = text; $('stepNote').textContent = note;
+  $('bar').classList.toggle('spin', pct === null);
+  if (pct !== null) $('barFill').style.width = Math.round(pct * 100) + '%';
+}
+function fail(msg) {
+  show('busy', false); $('err').textContent = msg; show('err'); show('again');
+}
+
+// ---------- 1. Pick a clip ----------
+$('file').onchange = async () => {
+  file = $('file').files[0];
+  if (!file) return;
+  show('pickBox', false); show('err', false);
+  $('src').src = URL.createObjectURL(file); show('srcCard');
+  try {
+    const audio = await getSpeechAudio(file);
+    words = await transcribe(audio);
+    words.forEach(w => { w.manual = null; });
+    autoFlag();
+    show('busy', false); show('review'); show('opts'); show('again');
+  } catch (e) {
+    console.error(e);
+    fail('Something went wrong: ' + (e.message || e));
+  }
+};
+
+// Pull the sound out of the clip, as 16,000 samples per second mono
+// (that's the format the speech AI wants).
+async function getSpeechAudio(f) {
+  setStep('Reading the clip…');
+  const input = new Input({ source: new BlobSource(f), formats: ALL_FORMATS });
+  const track = await input.getPrimaryAudioTrack();
+  if (!track) throw new Error("this clip doesn't have any sound.");
+  if (!(await track.canDecode())) throw new Error("this browser can't read the sound in this clip. Try updating your phone, or use Chrome.");
+  const duration = await input.computeDuration();
+  audioStart = await track.getFirstTimestamp();
+
+  const RATE = 16000;
+  const n = Math.ceil((duration - audioStart + 1) * RATE);
+  const sum = new Float32Array(n), cnt = new Uint8Array(n);
+  for await (const { buffer, timestamp } of new AudioBufferSink(track).buffers()) {
+    const chans = [];
+    for (let c = 0; c < buffer.numberOfChannels; c++) chans.push(buffer.getChannelData(c));
+    const sr = buffer.sampleRate, base = (timestamp - audioStart) * RATE;
+    for (let i = 0; i < buffer.length; i++) {
+      const j = Math.floor(base + i * RATE / sr);
+      if (j < 0 || j >= n) continue;
+      let v = 0; for (const ch of chans) v += ch[i];
+      sum[j] += v / chans.length; if (cnt[j] < 255) cnt[j]++;
+    }
+    setStep('Reading the clip…', '', Math.min(1, (timestamp - audioStart) / Math.max(0.1, duration - audioStart)));
+  }
+  for (let j = 0; j < n; j++) if (cnt[j]) sum[j] /= cnt[j];
+  input.dispose?.();
+  return sum;
+}
+
+// Send the sound to the AI in the background and get back every word + its time.
+let worker = null;
+function transcribe(audio) {
+  worker ??= new Worker('worker.js', { type: 'module' });
+  setStep('Loading the listening AI…', 'First time only: it downloads about 100 MB, then it’s saved on your phone. Wi-Fi recommended.');
+  return new Promise((resolve, reject) => {
+    worker.onmessage = ({ data }) => {
+      if (data.type === 'loading') setStep('Loading the listening AI…',
+        `First time only — ${Math.round(data.loaded / 1e6)} of ${Math.round(data.total / 1e6)} MB. After this it’s saved on your phone.`,
+        data.loaded / data.total);
+      else if (data.type === 'listening') setStep('Listening for cuss words…', 'Takes about as long as the clip, sometimes less.');
+      else if (data.type === 'done') resolve(data.words);
+      else if (data.type === 'error') reject(new Error(data.message));
+    };
+    worker.onerror = e => reject(new Error(e.message || "the listening AI couldn't start."));
+    worker.postMessage({ type: 'transcribe', audio }, [audio.buffer]);
+  });
+}
+
+// ---------- 3. Review ----------
+function autoFlag() {
+  const mild = $('mild').checked, extra = extraWords();
+  for (const w of words) w.bad = w.manual ?? isCuss(w.text, mild, extra);
+  renderWords();
+}
+function renderWords() {
+  const box = $('words'); box.textContent = '';
+  if (!words.length) { box.innerHTML = '<span class="empty">No talking found in this clip.</span>'; }
+  words.forEach((w, i) => {
+    const b = document.createElement('button');
+    b.className = 'w' + (w.bad ? ' bad' : '');
+    b.textContent = w.text;
+    b.onclick = () => {
+      w.manual = !w.bad; w.bad = w.manual;
+      b.classList.toggle('bad', w.bad); updateCount();
+      $('src').currentTime = Math.max(0, w.start + audioStart - 0.3);  // jump the preview there
+    };
+    box.appendChild(b);
+  });
+  updateCount();
+}
+function updateCount() {
+  const n = words.filter(w => w.bad).length;
+  $('found').textContent = n ? `🤬 ${n} word${n === 1 ? '' : 's'} to bleep` : '😇 No cuss words found';
+}
+
+// The time ranges to bleep, in seconds. A little padding on each side
+// because the AI's timing is close but not perfect.
+function bleepRanges() {
+  const PAD = 0.06, r = [];
+  for (const w of words) if (w.bad) r.push([Math.max(0, w.start - PAD) + audioStart, w.end + PAD + audioStart]);
+  r.sort((a, b) => a[0] - b[0]);
+  const merged = [];
+  for (const x of r) {
+    const last = merged[merged.length - 1];
+    if (last && x[0] <= last[1] + 0.05) last[1] = Math.max(last[1], x[1]); else merged.push(x);
+  }
+  return merged;
+}
+
+// ---------- 4. Make the clean clip ----------
+// The video picture is copied over untouched (fast, no quality loss);
+// only the sound is rebuilt with the bleeps in it.
+function bleepSample(sample, ranges) {
+  const sr = sample.sampleRate, n = sample.numberOfFrames, t0 = sample.timestamp, t1 = t0 + n / sr;
+  const hits = ranges.filter(r => r[1] > t0 && r[0] < t1);
+  if (!hits.length) return sample;
+  const ch = sample.numberOfChannels;
+  const data = new Float32Array(n * ch);
+  for (let c = 0; c < ch; c++) {
+    const plane = new Float32Array(n);
+    sample.copyTo(plane, { planeIndex: c, format: 'f32-planar' });
+    data.set(plane, c * n);
+  }
+  const FADE = 0.008, FREQ = 1000, VOL = 0.3;
+  for (const [a, b] of hits) {
+    const i0 = Math.max(0, Math.ceil((a - t0) * sr)), i1 = Math.min(n, Math.ceil((b - t0) * sr));
+    for (let i = i0; i < i1; i++) {
+      const t = t0 + i / sr;
+      const env = Math.min(1, (t - a) / FADE, (b - t) / FADE);  // smooth edges, no clicks
+      const tone = mode === 'bleep' ? VOL * Math.sin(2 * Math.PI * FREQ * t) * env : 0;
+      for (let c = 0; c < ch; c++) { const k = c * n + i; data[k] = data[k] * (1 - env) + tone; }
+    }
+  }
+  return new AudioSample({ data, format: 'f32-planar', numberOfChannels: ch, sampleRate: sr, timestamp: t0 });
+}
+
+$('make').onclick = async () => {
+  $('make').disabled = true; show('result', false); show('err', false);
+  try {
+    const ranges = bleepRanges();
+    setStep('Making your clean clip…', '', 0);
+    const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
+    const hasVideo = !!(await input.getPrimaryVideoTrack());
+    const output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target: new BufferTarget() });
+    const aac = await canEncodeAudio('aac');
+    const conv = await Conversion.init({
+      input, output, tracks: 'primary', showWarnings: false,
+      audio: { forceTranscode: true, ...(aac ? { codec: 'aac' } : {}), process: s => bleepSample(s, ranges) },
+    });
+    if (conv.discardedTracks.some(d => d.track.type === 'audio') || !conv.isValid)
+      throw new Error("this browser can't save sound in a video. Try updating your phone, or use Chrome.");
+    conv.onProgress = p => setStep('Making your clean clip…', '', p);
+    await conv.execute();
+
+    const name = file.name.replace(/\.[^.]+$/, '') + '-bleeped.' + (hasVideo ? 'mp4' : 'm4a');
+    const out = new File([output.target.buffer], name, { type: hasVideo ? 'video/mp4' : 'audio/mp4' });
+    if (outUrl) URL.revokeObjectURL(outUrl);
+    outUrl = URL.createObjectURL(out);
+    $('out').src = outUrl;
+    $('dl').href = outUrl; $('dl').download = name;
+    const canShare = navigator.canShare?.({ files: [out] });
+    show('share', !!canShare);
+    $('share').onclick = () => navigator.share({ files: [out] }).catch(() => {});
+    show('busy', false); show('result');
+    $('result').scrollIntoView({ behavior: 'smooth' });
+  } catch (e) {
+    console.error(e);
+    fail('Could not make the clip: ' + (e.message || e));
+  } finally {
+    $('make').disabled = false;
+  }
+};
+
+$('again').onclick = () => location.reload();
+</script>
+</body>
+</html>
