@@ -262,6 +262,7 @@ select{font:16px "Schibsted Grotesk",sans-serif;min-height:44px;padding:6px 10px
       <div class="trrow">
         <label>Start at (seconds) <input type="number" id="tr-startSec" value="0" min="0" step="1"></label>
         <label>Stop at (seconds) <input type="number" id="tr-endSec" value="0" min="0" step="1"></label>
+        <label>Note finder <select id="tr-engine"><option value="ai" selected>AI (most accurate)</option><option value="simple">Simple (faster)</option></select></label>
         <label>Listen for <select id="tr-mode"><option value="full" selected>Both hands + chords</option><option value="melody">Melody only</option></select></label>
         <label>Sensitivity <span id="tr-sensVal">5</span> <input type="range" id="tr-sens" min="1" max="10" value="5"></label>
         <button class="btn main" id="tr-analyzeBtn" disabled>Make sheet music</button>
@@ -274,7 +275,7 @@ select{font:16px "Schibsted Grotesk",sans-serif;min-height:44px;padding:6px 10px
         <label>Page shape <select id="tr-shape"><option value="tall" selected>Upright (printed-music style)</option><option value="wide">Wide (landscape)</option></select></label>
         <label>Tempo (BPM) <input type="number" id="tr-bpm" value="100" min="30" max="260" step="1"></label>
         <label>Time <select id="tr-timeSig"><option value="4">4/4</option><option value="3">3/4</option><option value="2">2/4</option></select></label>
-        <label>Shortest note <select id="tr-grid"><option value="2">Eighth (cleaner)</option><option value="1">Sixteenth (more detail)</option></select></label>
+        <label>Shortest note <select id="tr-grid"><option value="auto" selected>Auto (from the song)</option><option value="2">Eighth (cleaner)</option><option value="1">Sixteenth (more detail)</option></select></label>
         <label>Move beat 1 <input type="number" id="tr-shift" value="0" min="-16" max="16" step="1"></label>
         <label>Measures per line <select id="tr-mpl"><option value="auto" selected>Auto (like printed music)</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select></label>
         <label>Key signature <select id="tr-key"><option value="auto" selected>Auto (from the notes)</option><option value="0">C major / A minor</option><option value="1">G major / E minor (1♯)</option><option value="2">D major / B minor (2♯)</option><option value="3">A major / F♯ minor (3♯)</option><option value="4">E major / C♯ minor (4♯)</option><option value="5">B major / G♯ minor (5♯)</option><option value="6">F♯ major / D♯ minor (6♯)</option><option value="-1">F major / D minor (1♭)</option><option value="-2">B♭ major / G minor (2♭)</option><option value="-3">E♭ major / C minor (3♭)</option><option value="-4">A♭ major / F minor (4♭)</option><option value="-5">D♭ major / B♭ minor (5♭)</option><option value="-6">G♭ major / E♭ minor (6♭)</option></select></label>

@@ -90,7 +90,12 @@ $('analyzeBtn').addEventListener('click', async () => {
   if (end - start < 1) { setStatus('Pick a section that is at least 1 second long.'); return; }
   $('analyzeBtn').disabled = true;
   try {
-    state.analysis = await analyze(buf, start, end, $('mode').value, +$('sens').value);
+    let usedSimple = false;
+    if ($('engine').value === 'ai'){
+      try { state.analysis = await analyzeAI(buf, start, end, $('mode').value, +$('sens').value); }
+      catch (e){ console.error(e); usedSimple = true; }
+    }
+    if ($('engine').value !== 'ai' || usedSimple) state.analysis = await analyze(buf, start, end, $('mode').value, +$('sens').value);
     state.source = 'audio';
     let seen = '';
     const src = $('source').value;
@@ -116,6 +121,7 @@ $('analyzeBtn').addEventListener('click', async () => {
     const n = state.analysis.notes.length;
     setStatus(n ? 'Found ' + n + ' notes. Guessed tempo: ' + state.analysis.bpm + ' BPM — change it below if the rhythm looks off.' + seen
                 : 'No clear notes were found. Try raising the sensitivity or choosing a different section.');
+    if (usedSimple) $('status').textContent += ' (The AI note finder couldn’t start in this browser, so the simple one was used.)';
   } catch (err) {
     console.error(err);
     setStatus('Something went wrong while listening: ' + err.message);
@@ -151,6 +157,66 @@ function makeFFT(n){
       }
     }
   };
+}
+
+
+/* ============ The AI note finder (Basic Pitch by Spotify, Apache-2.0) ============
+   A small neural network trained on real recordings to tell which notes are sounding, even in chords,
+   with the sustain pedal down and with echo. It runs in the browser (nothing is uploaded) and is
+   loaded the first time it's needed. If it can't load, the simple note finder below is used instead. */
+let aiLoad = null;
+function loadAI(){
+  if (!aiLoad) aiLoad = new Promise((res, rej) => {
+    if (window.BasicPitchLib) return res(window.BasicPitchLib);
+    const sc = document.createElement('script'); sc.src = 'basic-pitch/basic-pitch.js';
+    sc.onload = () => window.BasicPitchLib ? res(window.BasicPitchLib) : rej(new Error('AI did not start'));
+    sc.onerror = () => rej(new Error('could not download the AI note finder'));
+    document.head.appendChild(sc);
+  }).then(async L => {
+    try { await L.tf.setBackend('webgl'); } catch (e) {}
+    await L.tf.ready();
+    return { L, bp: new L.BasicPitch('basic-pitch/model.json') };
+  });
+  aiLoad.catch(() => { aiLoad = null; });
+  return aiLoad;
+}
+async function analyzeAI(buffer, startSec, endSec, mode, sens){
+  setProgress(0);
+  setStatus('Loading the AI note finder…');
+  const { L, bp } = await loadAI();
+  const SR = 22050, len = Math.max(1, Math.floor((endSec - startSec) * SR));
+  const off = new OfflineAudioContext(1, len, SR);
+  const src = off.createBufferSource(); src.buffer = buffer; src.connect(off.destination);
+  src.start(0, startSec, endSec - startSec);
+  const x = (await off.startRendering()).getChannelData(0);
+  setStatus('Listening to the song with the AI note finder…');
+  const frames = [], onsets = [];
+  await bp.evaluateModel(x, (f, o) => { for (const r of f) frames.push(r); for (const r of o) onsets.push(r); },
+    p => setProgress(p * 0.9));
+  state.aiRaw = { frames, onsets };
+  // sensitivity 1..10: higher finds quieter notes (and more mistakes). Tuned on test recordings.
+  const onsetT = 0.82 - 0.025 * sens, frameT = 0.40 - 0.02 * sens;
+  const FPS = 22050 / 256;
+  const raw = L.noteFramesToTime(L.outputToNotesPoly(frames.map(r => r.slice()), onsets.map(r => r.slice()), onsetT, frameT, 6, false, null, mode === 'melody' ? 160 : 26, true, 11));
+  let notes = raw.map(n => ({ midi: n.pitchMidi, start: n.startTimeSeconds, end: n.startTimeSeconds + n.durationSeconds, strength: n.amplitude }))
+    .filter(n => n.midi >= 21 && n.midi <= 108 && n.end > n.start);
+  // Drop very faint notes (usually echoes or the pedal ringing on)
+  if (notes.length){
+    const amps = notes.map(n => n.strength).sort((a, b) => a - b), med = amps[amps.length >> 1];
+    const floor = med * (0.72 + 0.03 * (5 - sens));
+    notes = notes.filter(n => n.strength >= floor);
+  }
+  // Drop overtones: a quieter note an octave / octave+5th / two octaves above a note that starts at the same time
+  notes = notes.filter(n => !notes.some(o => o !== n && Math.abs(o.start - n.start) < 0.06 &&
+    [12, 19, 24, 28, 31].includes(n.midi - o.midi) && n.strength < 0.7 * o.strength));
+  if (mode === 'melody') notes = notes.filter(n => !notes.some(o => o !== n && o.midi > n.midi && Math.abs(o.start - n.start) < 0.06));
+  notes.sort((a, b) => a.start - b.start || a.midi - b.midi);
+  // how much "new note" there is in each frame, for finding the beat
+  const flux = new Float32Array(onsets.length);
+  onsets.forEach((r, t) => { let sum = 0; for (const v of r) if (v > 0.2) sum += v; flux[t] = sum; });
+  setProgress(0.95);
+  const tempo = guessTempo(flux, FPS, notes);
+  return { notes, bpm: tempo.bpm, downbeat: tempo.downbeat, duration: endSec - startSec, engine: 'ai' };
 }
 
 async function analyze(buffer, startSec, endSec, mode, sens){
@@ -336,6 +402,7 @@ function guessTempo(flux, fps, notes){
   }
   let bpm = Math.round(60 * fps / bestLag);
   bpm = Math.min(200, Math.max(50, bpm));
+  bpm = halfTimeCheck(notes, bpm);
   // Find which slice the beats line up with
   const period = fps * 60 / bpm;
   let bestPhase = 0, bestPS = -1;
@@ -352,6 +419,28 @@ function guessTempo(flux, fps, notes){
   return { bpm, downbeat };
 }
 
+// The beat finder often locks onto twice the real speed (it hears every eighth note as a beat).
+// If every other "beat" is clearly weaker (fewer / softer / higher notes), the real beat is half as fast.
+function halfTimeCheck(notes, bpm){
+  if (bpm / 2 < 50 || notes.length < 12) return bpm;
+  const beat = 60 / bpm;
+  const w = n => (n.strength || 1) * (n.midi < 55 ? 2 : 1);   // bass notes usually mark the real beats
+  // best phase for the fast beat
+  let best = 0, bestS = -1;
+  for (let k = 0; k < 40; k++){
+    const ph = k / 40 * beat; let sc = 0;
+    for (const n of notes){ const d = ((n.start - ph) / beat) % 1, off = Math.min(d, 1 - d); if (off < 0.15) sc += w(n); }
+    if (sc > bestS){ bestS = sc; best = ph; }
+  }
+  const sum = [0, 0];
+  for (const n of notes){
+    const pos = (n.start - best) / beat, k = Math.round(pos);
+    if (Math.abs(pos - k) < 0.15) sum[((k % 2) + 2) % 2] += w(n);
+  }
+  const strong = Math.max(sum[0], sum[1]), weak = Math.min(sum[0], sum[1]);
+  return (strong > 0 && weak / strong < 0.75) || bpm > 150 ? Math.round(bpm / 2) : bpm;
+}
+
 /* ============ STEP 3: snapping notes to the beat grid ============ */
 const DURS = [16, 12, 8, 6, 4, 3, 2, 1]; // note lengths in 16ths: whole, dotted half, half, dotted quarter, quarter, dotted 8th, 8th, 16th
 
@@ -361,12 +450,27 @@ function splitLength(len){            // e.g. 5 sixteenths -> quarter (4) + sixt
   return out;
 }
 
+// Use a 16th-note grid only when the song really has fast notes; otherwise eighths read cleaner.
+function autoGrid(notes, bpm){
+  const sixteenth = 60 / bpm / 4;
+  const starts = [];
+  for (const n of [...notes].sort((a, b) => a.start - b.start))
+    if (!starts.length || n.start - starts[starts.length - 1] > 0.045) starts.push(n.start);
+  let fast = 0, total = 0;
+  for (let i = 1; i < starts.length; i++){
+    const gap = (starts[i] - starts[i - 1]) / sixteenth;
+    if (gap > 4.5) continue; total++;
+    if (gap < 1.5) fast++;
+  }
+  return total && fast / total > 0.15 ? 1 : 2;
+}
+
 function buildScore(){
   if (state.source === 'picture') return state.picScore;   // sheet music read from a picture
   const A = state.analysis; if (!A) return null;
   const bpm = Math.max(30, +$('bpm').value || A.bpm);
   const beats = +$('timeSig').value;
-  const grid = +$('grid').value;                   // 1 = 16th grid, 2 = 8th grid
+  const grid = $('grid').value === 'auto' ? autoGrid(A.notes, bpm) : +$('grid').value;   // 1 = 16th grid, 2 = 8th grid
   const unit = 60 / bpm / 4;                       // seconds per 16th note
   const t0 = A.downbeat + (+$('shift').value || 0) * unit;
   const MU = beats * 4;                            // 16ths per measure
@@ -1068,26 +1172,39 @@ function autoFindKeyboard(){
   const sx = s.getContext('2d'); sx.drawImage(c, 0, 0, w, h);
   const d = sx.getImageData(0, 0, w, h).data, G = new Uint8Array(w * h);
   for (let i = 0; i < w * h; i++) G[i] = (d[i * 4] * 299 + d[i * 4 + 1] * 587 + d[i * 4 + 2] * 114) / 1000;
-  const darkRuns = y => {                               // black-key-sized dark runs with light on both sides
-    const out = []; let x = 0;
+  // A row across the black keys: dark runs of about the same width, about 60% of their spacing,
+  // spaced one or two white keys apart (groups of 2 and 3). Anything else (outlines, grid lines,
+  // falling notes) is not a keyboard. Returns the black-key centres, or [] if the row doesn't look like one.
+  const darkRuns = y => {
+    const runs = []; let x = 0;
     while (x < w){
       if (G[y * w + x] < 100){ const a = x; while (x < w && G[y * w + x] < 100) x++;
         const len = x - a;
         const lightL = Math.max(G[y * w + Math.max(0, a - 1)], G[y * w + Math.max(0, a - 2)], G[y * w + Math.max(0, a - 3)]);
         const lightR = Math.max(G[y * w + Math.min(w - 1, x)], G[y * w + Math.min(w - 1, x + 1)], G[y * w + Math.min(w - 1, x + 2)]);
-        if (a > 0 && x < w && len >= w * 0.003 && len <= w * 0.035 && lightL > 140 && lightR > 140) out.push((a + x) / 2);
+        if (a > 0 && x < w && len >= w * 0.003 && len <= w * 0.05 && lightL > 140 && lightR > 140) runs.push([a, x]);
       } else x++;
     }
-    return out;
+    if (runs.length < 5) return [];
+    const wd = runs.map(q => q[1] - q[0]).sort((p, q) => p - q), wm = wd[wd.length >> 1];
+    const keep = runs.filter(q => q[1] - q[0] >= 0.6 * wm && q[1] - q[0] <= 1.6 * wm);
+    if (keep.length < 5) return [];
+    const c = keep.map(q => (q[0] + q[1]) / 2), dif = c.slice(1).map((v, i) => v - c[i]);
+    const ds = [...dif].sort((p, q) => p - q), d0 = ds[Math.floor(ds.length * 0.25)];
+    if (!(d0 > 0) || wm < 0.3 * d0 || wm > 0.9 * d0) return [];
+    let one = 0, two = 0, bad = 0;
+    for (const v of dif){ const r = v / d0; if (r > 0.75 && r < 1.35) one++; else if (r > 1.6 && r < 2.6) two++; else bad++; }
+    if (one === 0 || two === 0 || bad > 0.25 * dif.length) return [];
+    return c;
   };
   const score = new Array(h).fill(0);
   for (let y = 0; y < h; y++) score[y] = darkRuns(y).length;
   // the longest stretch of rows with lots of black keys
   let best = null;
   for (let y = 0; y < h;){
-    if (score[y] < 7){ y++; continue; }
+    if (score[y] < 5){ y++; continue; }
     const a = y; let gap = 0;
-    while (y < h && (score[y] >= 7 || (gap < 2 && ++gap))){ if (score[y] >= 7) gap = 0; y++; }
+    while (y < h && (score[y] >= 5 || (gap < 2 && ++gap))){ if (score[y] >= 5) gap = 0; y++; }
     const len = y - a, tot = score.slice(a, y).reduce((p, q) => p + q, 0);
     if (!best || tot > best.tot) best = { a, b: y - 1, tot, len };
   }
@@ -1102,7 +1219,7 @@ function autoFindKeyboard(){
   // bottom: keep going down while the keys are mostly light
   let y1 = best.b;
   const rowLight = y => { let n = 0; for (let x = x0; x <= x1; x++) if (G[y * w + x] > 140) n++; return n / (x1 - x0 + 1); };
-  while (y1 + 1 < h && rowLight(y1 + 1) > 0.55) y1++;
+  while (y1 + 1 < h && rowLight(y1 + 1) > 0.4) y1++;
   let y0 = best.a;
   while (y0 > 0 && score[y0 - 1] >= 3) y0--;
   watch.box = { x0: x0 / k, y0: y0 / k, x1: (x1 + 1) / k, y1: (y1 + 1) / k };
@@ -1417,9 +1534,12 @@ function fuseNotes(audio, video, how, videoOnly){
     if (!videoOnly && A.some(a => Math.abs(a.start - v.start) < 0.13 && Math.abs(a.midi - v.midi) <= 2 && !aTaken.has(A.indexOf(a)) && Math.abs(a.midi - v.midi) > 0)) return;
     out.push({ midi: v.midi, start: v.start, end: v.end, strength: 0.8 }); seenOnly++;
   });
+  // "loud" is judged against the notes the video confirmed (the AI and the simple listener use different scales)
+  const okAmps = [...aTaken].map(j => A[j].strength || 0).sort((p, q) => p - q);
+  const loud = okAmps.length ? 0.6 * okAmps[okAmps.length >> 1] : 0.3;
   if (!videoOnly) A.forEach((a, j) => {
     if (aTaken.has(j)) return;
-    if (a.end - a.start < 0.15 || (a.strength || 0) < 0.3) return;      // only loud, clear notes
+    if (a.end - a.start < 0.15 || (a.strength || 0) < loud) return;      // only loud, clear notes
     // an overtone of a key that's being held (an octave, a fifth, two octaves above)?
     if (V.some(v => v.start <= a.start + 0.1 && v.end > a.start && [7, 12, 19, 24].includes(a.midi - v.midi))) return;
     // the video saw a key being struck right then: trust the video's key
@@ -1461,5 +1581,5 @@ $('sendBtn').addEventListener('click', async () => {
 const _rebuild = rebuild;
 rebuild = function () { _rebuild(); $('sendBtn').disabled = !state.score; };
 $('fileInput').setAttribute('accept', 'video/*,audio/*,.mp4,.mov,.m4v,.webm,.mkv,.mp3,.wav,.m4a,.ogg,.flac');
-window.__transcribe = { state, analyze, buildScore, piano, rebuild: () => rebuild(), buildPdf, watch };
+window.__transcribe = { state, analyze, analyzeAI, buildScore, piano, rebuild: () => rebuild(), buildPdf, watch };
 })();
