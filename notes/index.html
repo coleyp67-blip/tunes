@@ -18,6 +18,22 @@
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 [hidden]{display:none!important}
+.alt2{border-top:1px solid var(--line)}
+.trdrop{margin-top:16px;min-height:150px}
+#tr-player{width:100%;max-height:320px;margin-top:12px;border-radius:10px;background:#000}
+.trrow{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:flex-end;margin-top:14px}
+.trrow label{font-size:14px;color:var(--mute);display:flex;flex-direction:column;gap:4px}
+.trrow label:has(input[type=checkbox]){flex-direction:row;align-items:center;color:var(--ink);min-height:44px}
+.trrow input[type=number],.trrow input[type=text]{font:16px "Schibsted Grotesk",sans-serif;min-height:44px;padding:6px 10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);width:9em}
+.trrow input[type=text]{width:14em}
+.trprog{height:6px;background:var(--line);border-radius:3px;overflow:hidden;margin-top:12px;display:none}
+.trprog div{height:100%;width:0;background:var(--blue)}
+.trscore{margin-top:14px;overflow-x:auto;padding:8px}
+.trscore svg{width:100%;min-width:640px;height:auto;display:block}
+.trnotes{margin-top:14px}
+.trnotes summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}
+.trnotes textarea{width:100%;margin-top:10px;font:14px/1.5 ui-monospace,Menlo,Consolas,monospace;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+
 body{background:var(--bg);color:var(--ink);font:16px/1.55 "Schibsted Grotesk",system-ui,sans-serif;overflow-x:clip;margin:0}
 .band{padding-block:clamp(24px,4vw,48px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
 .wrap{max-width:1240px;margin:0 auto}
@@ -26,7 +42,7 @@ h2{font-size:24px;line-height:1.15;margin:0 0 12px;font-weight:800}
 .lede{font-size:17px;color:var(--mute);max-width:62ch;margin:0}
 .head{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:32px;align-items:stretch}
 .drop{display:flex;flex-direction:column;justify-content:center;gap:10px;border:2px dashed var(--blue);background:var(--field);border-radius:14px;padding:24px;text-align:center;cursor:pointer;min-height:190px;transition:background .15s}
-.drop.over{background:color-mix(in srgb,var(--blue) 18%,var(--field))}
+.drop.over,.drop.hover{background:color-mix(in srgb,var(--blue) 18%,var(--field))}
 .drop strong{font-size:20px}
 .drop small{color:var(--mute);font-size:14px}
 .drop input{position:absolute;width:1px;height:1px;opacity:0}
@@ -215,8 +231,63 @@ select{font:16px "Schibsted Grotesk",sans-serif;min-height:44px;padding:6px 10px
   </div>
 </section>
 
-<section class="band alt">
+<section class="band alt2" id="video-band" aria-labelledby="tr-h">
   <div class="wrap">
+    <h2 id="tr-h">Video of a piano song → sheet music</h2>
+    <p class="lede">Drop in a video (or a recording) of someone playing piano. The page listens to it, writes the notes on a treble and bass staff with the letter name above every note, and you can print it or send it to the labeler above for the clear-rows layout, Double-check and your library.</p>
+    <div class="drop trdrop" id="tr-drop" role="button" tabindex="0">
+      <strong>Drop a video or song here</strong>
+      <small>MP4, MOV or WebM videos, or MP3, WAV and M4A audio. It stays on your computer.</small>
+      <span class="btn main">Choose video</span>
+    </div>
+    <input type="file" id="tr-fileInput" hidden>
+    <video id="tr-player" controls hidden playsinline></video>
+    <div id="tr-section" hidden>
+      <div class="trrow">
+        <label>Start at (seconds) <input type="number" id="tr-startSec" value="0" min="0" step="1"></label>
+        <label>Stop at (seconds) <input type="number" id="tr-endSec" value="0" min="0" step="1"></label>
+        <label>Listen for <select id="tr-mode"><option value="full" selected>Both hands + chords</option><option value="melody">Melody only</option></select></label>
+        <label>Sensitivity <span id="tr-sensVal">5</span> <input type="range" id="tr-sens" min="1" max="10" value="5"></label>
+        <button class="btn main" id="tr-analyzeBtn" disabled>Make sheet music</button>
+      </div>
+      <div class="trprog" id="tr-progress"><div></div></div>
+      <p class="help" id="tr-status"></p>
+      <div class="trrow">
+        <label>Song title <input type="text" id="tr-songTitle" placeholder="My song"></label>
+        <label>Tempo (BPM) <input type="number" id="tr-bpm" value="100" min="30" max="260" step="1"></label>
+        <label>Time <select id="tr-timeSig"><option value="4">4/4</option><option value="3">3/4</option><option value="2">2/4</option></select></label>
+        <label>Shortest note <select id="tr-grid"><option value="2">Eighth (cleaner)</option><option value="1">Sixteenth (more detail)</option></select></label>
+        <label>Move beat 1 <input type="number" id="tr-shift" value="0" min="-16" max="16" step="1"></label>
+        <label>Measures per line <select id="tr-mpl"><option>2</option><option selected>3</option><option>4</option><option>5</option></select></label>
+        <label>Black keys as <select id="tr-accidentals"><option value="sharp">Sharps</option><option value="flat">Flats</option></select></label>
+        <label><input type="checkbox" id="tr-showOct"> Octave numbers</label>
+      </div>
+      <div class="trrow">
+        <button class="btn main" id="tr-pdfBtn" disabled>Save PDF</button>
+        <button class="btn" id="tr-sendBtn" disabled>Send to the labeler</button>
+        <button class="btn" id="tr-playBtn" disabled>▶ Play what's written</button>
+        <button class="btn" id="tr-stopBtn" disabled>■ Stop</button>
+        <span class="help" id="tr-pdfMsg"></span> <span class="help" id="tr-scoreInfo"></span>
+      </div>
+      <div id="tr-scoreBox" class="sheet trscore"><p class="help" style="padding:20px">Your sheet music will show up here.</p></div>
+      <details class="trnotes">
+        <summary>All the notes as text (to copy)</summary>
+        <div class="trrow">
+          <label>Layout <select id="tr-fmt"><option value="measure" selected>One line per measure</option><option value="plain">One long list</option></select></label>
+          <label>Staves <select id="tr-hands"><option value="split" selected>Treble and bass separately</option><option value="rh">Treble only</option><option value="lh">Bass only</option><option value="both">Both mixed</option></select></label>
+          <label><input type="checkbox" id="tr-txtOct" checked> Octave numbers</label>
+          <label><input type="checkbox" id="tr-txtRests" checked> Rests</label>
+          <button class="btn" id="tr-copyBtn">Copy notes</button> <span class="help" id="tr-copyMsg" style="display:none">Copied!</span>
+        </div>
+        <textarea id="tr-notesText" readonly rows="8"></textarea>
+      </details>
+      <p class="help">Works best on a <b>solo piano</b> video with clear sound. Songs with singing, drums or other instruments come out messy; try “Melody only” and a 20–30 second section at a time. If the rhythm looks off, change the tempo or “Move beat 1”: the notes are re-written instantly, without listening again.</p>
+    </div>
+  </div>
+</section>
+
+<section class="band alt">
+    <div class="wrap">
     <h2>Example</h2>
     <div class="ex">
       <figure><img src="before.png" alt="Original first line of a test song" width="1462" height="341"><figcaption>Original</figcaption></figure>
@@ -1305,9 +1376,11 @@ $('dc-top').addEventListener('click', () => {
   if (!$('dc-go').disabled && sampleFn) $('dc-go').click();
   else { $('ai-off').hidden = false; $('ai-off').animate([{ background: 'color-mix(in srgb, var(--amber) 25%, transparent)' }, { background: 'transparent' }], { duration: 1600 }); }
 });
+window.openScorePdf = async (bytes, name) => { window.scrollTo({ top: 0, behavior: 'smooth' }); await openBytes(bytes, name, null); };
 window.__state = state;
 }
 </script>
+<script src="transcribe.js"></script>
 </div>
 </body>
 </html>

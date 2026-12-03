@@ -188,7 +188,8 @@
       const a = staves[i - 1], b = staves[i];
       const y0 = Math.floor(a.lines[4]), y1 = Math.floor(b.lines[0]);
       const xa = Math.min(a.x0, b.x0); let joined = false;
-      for (let x = Math.max(xa - 3, 0); x < xa + 6 && !joined; x++) {
+      const reach = Math.max(6, Math.round(0.5 * Math.min(a.sp, b.sp)));
+      for (let x = Math.max(xa - 3, 0); x < xa + reach && !joined; x++) {
         let s = 0; for (let y = y0; y <= y1; y++) s += bin[y * W + x];
         if (s / (y1 - y0 + 1) > 0.95) joined = true;
       }
