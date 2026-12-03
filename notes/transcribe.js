@@ -487,16 +487,21 @@ function buildScore(){
     // Middle C (MIDI 60 = C4) and up go on the treble clef; everything lower on the bass clef
     snapped.push({ midi: nt.midi, s, e, hand: nt.midi >= 60 ? 'R' : 'L' });
   }
+  return gridScore(snapped, beats, MU, bpm, unit);
+}
+
+/* Notes already on the 16th-note grid ({midi, s, e, hand}) -> measures for both staves, ready to draw */
+function gridScore(snapped, beats, MU, bpm, unit, minMeasures){
   // Merge overlapping copies of the same key
-  snapped.sort((a, b) => a.midi - b.midi || a.s - b.s);
+  snapped.sort((a, b) => (a.hand < b.hand ? -1 : a.hand > b.hand ? 1 : 0) || a.midi - b.midi || a.s - b.s);
   const merged = [];
   for (const n of snapped){
     const prev = merged[merged.length - 1];
-    if (prev && prev.midi === n.midi && n.s < prev.e) prev.e = Math.max(prev.e, n.e);
+    if (prev && prev.midi === n.midi && prev.hand === n.hand && n.s < prev.e) prev.e = Math.max(prev.e, n.e);
     else merged.push({ ...n });
   }
   const lastEnd = merged.reduce((m, n) => Math.max(m, n.e), 0);
-  const measures = Math.max(1, Math.ceil(lastEnd / MU));
+  const measures = Math.max(1, minMeasures || 0, Math.ceil(lastEnd / MU));
 
   // Group notes that start together into chords. Each hand is drawn as one "voice".
   function events(list){
@@ -546,6 +551,122 @@ function buildScore(){
     return bars.map(b => b.every(it => it.type === 'rest') ? [{ type: 'rest', pos: 0, len: MU, whole: true }] : b);
   }
   return { bpm, beats, MU, measures, R: layout(hands.R), L: layout(hands.L), handsEvents: hands, allEvents: all, unit };
+}
+
+
+/* ============ Sheet music read from a PDF or photo -> redrawn neatly ============
+   The note reader above finds each notehead's pitch, where it sits across the line and which
+   measure it's in, but not its rhythm. Printed music spaces notes by length (a half note gets
+   more room than an eighth), so the rhythm is worked out from the spacing, checked against the
+   noteheads (hollow = half or whole note) and the fact that every measure adds up to the same
+   number of beats. Then the notes are drawn by the same engraver as the audio sheets. */
+const PIC_DURS = [1, 2, 3, 4, 6, 8, 12, 16];            // in 16ths
+const picSpace = d => 1 + 0.75 * Math.log2(d);          // how much room printed music gives a note of d 16ths
+
+function fitMeasure(notes, end, sp, MU, allowPickup){
+  const sorted = [...notes].sort((a, b) => a.x - b.x), cols = [];
+  for (const n of sorted){
+    const c = cols[cols.length - 1];
+    if (c && n.x - c.x0 < 1.1 * sp) c.notes.push(n); else cols.push({ x0: n.x, notes: [n] });
+  }
+  if (!cols.length) return { cost: 0, notes: [], total: MU };
+  // more note columns than 16ths in the measure: the two closest columns are really one moment
+  const cx = c => c.notes.reduce((t, n) => t + n.x, 0) / c.notes.length;
+  while (cols.length > MU){
+    let k = 0;
+    for (let i = 1; i + 1 < cols.length; i++) if (cx(cols[i + 1]) - cx(cols[i]) < cx(cols[k + 1]) - cx(cols[k])) k = i;
+    cols[k].notes.push(...cols[k + 1].notes); cols.splice(k + 1, 1);
+  }
+  cols.forEach(c => {
+    c.x = c.notes.reduce((a, n) => a + n.x, 0) / c.notes.length;
+    c.acc = c.notes.some(n => n.acc);
+    c.kind = {};                                          // per hand: 'whole', 'half' or 'short'
+    for (const n of c.notes){
+      const k = n.hollow ? (n.stem ? 'half' : 'whole') : 'short';
+      const was = c.kind[n.hand];
+      if (!was || (k === 'whole') || (k === 'half' && was === 'short')) c.kind[n.hand] = k;
+    }
+  });
+  const K = cols.length;
+  const gaps = cols.map((c, i) => {
+    const next = i + 1 < K ? cols[i + 1].x - (cols[i + 1].acc ? 0.9 * sp : 0) : end - 0.8 * sp;
+    return Math.max(0.6 * sp, next - c.x);
+  });
+  const lg = gaps.map(g => Math.log(g / sp));
+  const penalty = (kind, dur) => kind === 'half' ? (dur < 8 ? 1.2 : 0) : kind === 'whole' ? (dur < 12 ? 1.2 : 0)
+    : (dur >= 8 ? 0.8 : dur > 4 ? 0.35 : 0);
+  const prior = (d, pos) => ([3, 6, 12].includes(d) ? 0.08 : 0) + (d === 1 ? 0.03 : 0) +
+    ((d === 4 && pos % 4) || (d >= 8 && pos % 8) || (d === 2 && pos % 2) ? 0.08 : 0);
+  // beam search over the lengths of the columns
+  let beam = [{ pos: 0, cost: 0, n: 0, sr: 0, sr2: 0, seq: [], last: {} }];
+  const fit = b => b.n > 1 ? 3 * (b.sr2 - b.sr * b.sr / b.n) : 0;
+  for (let i = 0; i < K; i++){
+    const next = [];
+    for (const b of beam){
+      for (const d of PIC_DURS){
+        const pos = b.pos + d;
+        if (pos + (K - 1 - i) > MU) continue;
+        if (i === K - 1 && pos !== MU && !allowPickup) continue;
+        const r = lg[i] - Math.log(picSpace(d));
+        let cost = b.cost + prior(d, b.pos);
+        const last = { ...b.last };
+        // the column we're starting now ends the previous note in each of its hands
+        for (const h of Object.keys(cols[i].kind)){ if (h in last) cost += penalty(cols[last[h]].kind[h], b.pos - b.seq[last[h]].pos); last[h] = i; }
+        next.push({ pos, cost, n: b.n + 1, sr: b.sr + r, sr2: b.sr2 + r * r, seq: b.seq.concat([{ pos: b.pos, d }]), last });
+      }
+    }
+    next.sort((a, b) => (a.cost + fit(a)) - (b.cost + fit(b)));
+    beam = next.slice(0, 150);
+    if (!beam.length) break;
+  }
+  let best = null;
+  for (const b of beam){
+    let cost = b.cost + fit(b);
+    for (const h of Object.keys(b.last)) cost += penalty(cols[b.last[h]].kind[h], b.pos - b.seq[b.last[h]].pos);
+    if (b.pos < MU) cost += 0.3;                          // a pickup (short first measure)
+    if (!best || cost < best.cost) best = { ...b, cost };
+  }
+  if (!best) return { cost: 5, notes: [], total: MU };
+  const shift = MU - best.pos, out = [];
+  cols.forEach((c, i) => {
+    for (const n of c.notes){
+      let e = best.pos;
+      for (let j = i + 1; j < K; j++) if (cols[j].notes.some(o => o.hand === n.hand)){ e = best.seq[j].pos; break; }
+      out.push({ midi: n.midi, hand: n.hand, s: best.seq[i].pos + shift, e: e + shift });
+    }
+  });
+  return { cost: best.cost, notes: out, total: best.pos };
+}
+
+// systems: [{ sp, ends: [x of each barline, last = end of the line], notes: [{ x, midi, hand, hollow, stem, acc, m }] }]
+function scoreFromPicture(systems, beatsWanted){
+  let best = null;
+  for (const beats of beatsWanted ? [beatsWanted] : [4, 3, 2]){
+    const MU = beats * 4, snapped = [];
+    let cost = 0, m = 0, first = true;
+    for (const sy of systems){
+      sy.ends.forEach((end, k) => {
+        const notes = sy.notes.filter(n => n.m === k);
+        const r = fitMeasure(notes, end, sy.sp, MU, first && notes.length > 0);
+        if (notes.length) first = false;
+        cost += r.cost;
+        r.notes.forEach(n => snapped.push({ ...n, s: n.s + m * MU, e: n.e + m * MU }));
+        m++;
+      });
+    }
+    cost *= beats === 4 ? 1 : 1.08;                       // 4/4 unless another fits clearly better
+    if (!best || cost < best.cost) best = { cost, beats, MU, snapped, measures: m };
+  }
+  const bpm = 80;
+  const S = gridScore(best.snapped, best.beats, best.MU, bpm, 60 / bpm / 4, best.measures);
+  S.bpm = null;                                           // the printed tempo isn't read, so none is shown
+  return S;
+}
+function pictureOptions(S, o){
+  const useFlats = o.fifths != null ? o.fifths < 0 : false;
+  const fifths = o.fifths != null ? o.fifths : detectKey(S, useFlats).fifths;
+  return { shape: o.shape || 'tall', mpl: 'auto', fifths, minor: false, useFlats: fifths < 0, letters: o.letters !== false,
+    showOct: !!o.showOct, title: o.title || 'Untitled', composer: o.composer || '' };
 }
 
 /* ============ STEP 4: drawing the sheet music (SVG) ============ */
@@ -1113,6 +1234,9 @@ async function buildPdf(){
   const S = state.score; if (!S) return null;
   const o = scoreOptions();
   if (window.__noLabels) o.letters = false;
+  return pdfFor(S, o);
+}
+async function pdfFor(S, o){
   const tall = o.shape !== 'wide';
   const pw = tall ? 595.28 : 841.89, ph = tall ? 841.89 : 595.28;
   const pxW = Math.round(pw / 72 * 300), pxH = Math.round(ph / 72 * 300);
@@ -1634,5 +1758,9 @@ $('sendBtn').addEventListener('click', async () => {
 const _rebuild = rebuild;
 rebuild = function () { _rebuild(); $('sendBtn').disabled = !state.score; };
 $('fileInput').setAttribute('accept', 'video/*,audio/*,.mp4,.mov,.m4v,.webm,.mkv,.mp3,.wav,.m4a,.ogg,.flac');
-window.__transcribe = { state, analyze, analyzeAI, buildScore, piano, rebuild: () => rebuild(), buildPdf, watch };
+window.__transcribe = { state, analyze, analyzeAI, buildScore, piano, rebuild: () => rebuild(), buildPdf, watch,
+  // used by the labeler's "Redrawn neatly" layout
+  fromPicture: scoreFromPicture,
+  drawPicture: (S, o) => engrave(S, pictureOptions(S, o)),
+  pdfPicture: (S, o) => pdfFor(S, pictureOptions(S, o)) };
 })();

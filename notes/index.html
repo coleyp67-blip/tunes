@@ -200,7 +200,9 @@ select{font:16px "Schibsted Grotesk",sans-serif;min-height:44px;padding:6px 10px
         <label><input type="checkbox" id="show-oct"> Octave numbers</label>
       </fieldset>
       <label for="key">Key <select id="key"></select></label>
-      <label for="layout">Layout <select id="layout"><option value="rows">Clear rows (names above and below the music)</option><option value="orig">Original pages</option></select></label>
+      <label for="layout">Layout <select id="layout"><option value="rows">Clear rows (names above and below the music)</option><option value="orig">Original pages</option><option value="clean">Redrawn neatly (new, clean sheet music)</option></select></label>
+      <label for="clean-shape" class="cleanopt" hidden>Page shape <select id="clean-shape"><option value="tall">Upright</option><option value="wide">Wide</option></select></label>
+      <label for="clean-time" class="cleanopt" hidden>Time <select id="clean-time"><option value="">Auto</option><option value="4">4/4</option><option value="3">3/4</option><option value="2">2/4</option></select></label>
       <button class="btn" id="edit" aria-pressed="false">Check &amp; fix notes</button>
       <button class="btn main" id="save-pdf">Save PDF</button>
       <button class="btn" id="save-lib" hidden>Save to my library</button>
@@ -223,6 +225,8 @@ select{font:16px "Schibsted Grotesk",sans-serif;min-height:44px;padding:6px 10px
     <p class="help" id="help-roomy" hidden><b>Clear rows:</b> right-hand (treble) names sit in a row above each line of music and left-hand (bass) names in a row below it. Stacked names are notes played together, highest note on top. Busy lines are split at a barline and enlarged so every name fits. The music is your original, untouched. To fix a note, press <b>Check &amp; fix notes</b> (that shows the original pages while you edit).</p>
     <div class="pages" id="pages"></div>
     <div class="pages" id="roomy" hidden></div>
+    <p class="help" id="help-clean" hidden><b>Redrawn neatly:</b> the notes read from your music, drawn fresh as clean sheet music (the same style as the video/audio sheets), with the letter names in blue above the treble notes and below the bass notes. The rhythm is worked out from how the notes are spaced on your page, so compare a few measures with your original. Wrong names? Press <b>Check &amp; fix notes</b>, fix them on your original pages, then come back to this layout.</p>
+    <div id="clean" class="sheet trscore" hidden></div>
     <div class="editor" id="editor" hidden>
       <span class="lbl" id="ed-name">–</span>
       <label>Letter <select id="ed-letter"></select></label>
@@ -548,8 +552,12 @@ function refresh() {
     p.el.querySelector('.cnt').innerHTML = bassN ? `${nl} notes on ${bassN} staff${bassN > 1 ? 's' : ''}` + (w ? ` · <span class="warn">${w} spot${w > 1 ? 's' : ''} to check</span>` : '') : '<span class="warn">No piano staffs found on this page</span>';
     p.el.querySelector('.sheet').classList.toggle('edit', state.editing);
   }
-  const roomy = state.layout !== 'orig' && !state.editing;
-  $('pages').hidden = roomy; $('roomy').hidden = !roomy; $('help-roomy').hidden = !roomy; $('help-view').hidden = roomy || state.editing;
+  const clean = state.layout === 'clean' && !state.editing;
+  const roomy = state.layout === 'rows' && !state.editing;
+  $('pages').hidden = roomy || clean; $('roomy').hidden = !roomy; $('help-roomy').hidden = !roomy; $('help-view').hidden = roomy || clean || state.editing;
+  $('clean').hidden = !clean; $('help-clean').hidden = !clean;
+  document.querySelectorAll('.cleanopt').forEach(el => { el.hidden = state.layout !== 'clean'; });
+  if (clean) { drawClean(); $('f-pages').textContent = state.cleanPages || '…'; $('f-notes').textContent = notes; $('f-key').textContent = keys.size === 1 ? keyText([...keys][0]) : keys.size ? 'varies' : '–'; $('f-warn').textContent = 0; return; }
   $('f-pages').textContent = roomy ? (state.roomyPages || '…') : state.pages.length;
   $('f-notes').textContent = notes;
   $('f-key').textContent = keys.size === 1 ? keyText([...keys][0]) : keys.size ? 'varies' : '–';
@@ -604,7 +612,83 @@ $('ed-del').addEventListener('click', () => { if (!state.sel) return; const { p,
 $('ed-close').addEventListener('click', () => { state.sel = null; syncEditor(); refresh(); });
 
 // ---------- output ----------
-async function buildPdf() { return state.layout === 'rows' ? (await buildRows()).bytes : buildOriginal(); }
+async function buildPdf() {
+  if (state.layout === 'clean') return new Uint8Array(await (await window.__transcribe.pdfPicture(cleanScore(), cleanOpts())).arrayBuffer());
+  return state.layout === 'rows' ? (await buildRows()).bytes : buildOriginal();
+}
+
+// ---------- "Redrawn neatly": the notes read from the page, drawn fresh like the audio sheets ----------
+const NAME_PC = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+function nameMidi(name) {
+  const m = /^([A-G])(♯♯|♭♭|♯|♭)?(-?\d)$/.exec(name || ''); if (!m) return null;
+  const acc = { '♯': 1, '♭': -1, '♯♯': 2, '♭♭': -2 }[m[2]] || 0;
+  return 12 * (+m[3] + 1) + NAME_PC[m[1]] + acc;
+}
+// hollow notehead (half or whole note)? and does it have a stem?
+function headShape(p, st, n) {
+  const b = p.bin, W = p.W, H = p.H, sp = st.sp, x = Math.round(n.x), y = Math.round(n.y);
+  let ink = 0, tot = 0;
+  const onLine = ((n.pos % 2) + 2) % 2 === 0, ry = Math.max(1, Math.round(0.2 * sp)), rx = Math.max(1, Math.round(0.2 * sp));
+  for (let dy = -ry; dy <= ry; dy++) {
+    if (onLine && Math.abs(dy) <= Math.max(1, Math.ceil(st.thick || 1))) continue;   // the staff/ledger line through the head
+    const yy = y + dy; if (yy < 0 || yy >= H) continue;
+    for (let dx = -rx; dx <= rx; dx++) { const xx = x + dx; if (xx < 0 || xx >= W) continue; tot++; ink += b[yy * W + xx]; }
+  }
+  const hollow = tot > 0 && ink / tot < 0.5;
+  let stem = false;
+  for (let cx = x - Math.round(0.85 * sp); cx <= x + Math.round(0.85 * sp) && !stem; cx++) {
+    if (cx < 0 || cx >= W) continue;
+    for (let r = y - Math.round(0.35 * sp); r <= y + Math.round(0.35 * sp) && !stem; r++) {
+      if (r < 0 || r >= H || !b[r * W + cx]) continue;
+      let up = r, dn = r;
+      while (up > 0 && b[(up - 1) * W + cx]) up--;
+      while (dn < H - 1 && b[(dn + 1) * W + cx]) dn++;
+      if (dn - up >= 2.5 * sp) stem = true;
+    }
+  }
+  return { hollow, stem };
+}
+function pictureSystems() {
+  const out = [];
+  for (const p of state.pages) for (const sy of systemsOf(p)) {
+    let staves = sy.staves.filter(st => st.role === 'treble' || st.role === 'bass');
+    if (!staves.length && sy.staves.length === 1) staves = sy.staves;    // a single staff on its own
+    if (!staves.length) continue;
+    const ref = staves.find(st => st.role === 'bass') || staves[staves.length - 1];
+    const bars = [...ref.barlines].filter(b => b < ref.x1 - ref.sp).sort((a, b) => a - b);
+    const ends = bars.concat([ref.x1]);
+    const notes = [];
+    for (const st of staves) {
+      const hand = st.role === 'bass' || (st.role !== 'treble' && st.clef === 'bass') ? 'L' : 'R';
+      for (const n of p.rec.notes.filter(n => n.staff === st.id)) {
+        const midi = nameMidi(n.name); if (midi == null) continue;
+        const sh = headShape(p, st, n);
+        notes.push({ x: n.x, midi, hand, hollow: sh.hollow, stem: sh.stem, acc: !!n.acc, m: bars.filter(b => b < n.x).length });
+      }
+    }
+    out.push({ sp: ref.sp, ends, notes });
+  }
+  return out;
+}
+function cleanScore() { return window.__transcribe.fromPicture(pictureSystems(), +$('clean-time').value || 0); }
+function cleanOpts() {
+  const k = state.keyOverride !== '' ? state.keyOverride : songKey(), n = parseInt(k, 10) || 0;
+  return { title: state.name, shape: $('clean-shape').value, fifths: (k || '').endsWith('b') ? -n : n, letters: true, showOct: state.octave };
+}
+let cleanTimer = null;
+function drawClean() {
+  clearTimeout(cleanTimer);
+  cleanTimer = setTimeout(() => {
+    const host = $('clean');
+    try {
+      const S = cleanScore(), svgs = window.__transcribe.drawPicture(S, cleanOpts());
+      host.innerHTML = ''; host.classList.toggle('wide', $('clean-shape').value === 'wide');
+      for (const svg of svgs) { svg.removeAttribute('width'); svg.removeAttribute('height'); host.appendChild(svg); }
+      state.cleanPages = svgs.length; $('f-pages').textContent = svgs.length;
+    } catch (e) { console.error(e); host.innerHTML = '<p class="help err">Could not redraw the music: ' + (e.message || e) + '</p>'; }
+  }, 30);
+}
+['clean-shape', 'clean-time'].forEach(id => $(id).addEventListener('change', () => refresh()));
 async function buildOriginal() {
   const { PDFDocument, rgb, degrees } = PDFLib;
   const doc = await PDFDocument.load(state.pdfBytes.slice(0));
