@@ -1,0 +1,4 @@
+Grand piano recordings used by "Play what's written".
+From the npm package tonejs-instrument-piano-mp3 1.1.2 (tonejs-instruments, MIT license),
+https://github.com/Makefully-Studios/tonejs-instruments
+Every third key (C, D#, F#, A), shortened to 7 seconds and re-encoded at 96 kbps.

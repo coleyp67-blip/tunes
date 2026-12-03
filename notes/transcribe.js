@@ -661,38 +661,96 @@ $('copyBtn').addEventListener('click', async () => {
   setTimeout(() => $('copyMsg').style.display = 'none', 1500);
 });
 
-/* ============ Playback: hear what was written, to check it ============ */
-$('playBtn').addEventListener('click', () => {
+/* ============ Playback: hear what was written, on a real piano ============ */
+/* Recordings of a real grand piano (piano/*.mp3), one every three keys. Each note is played from
+   the nearest recording, tuned up or down a key or so. Only the recordings a song needs are
+   downloaded, the first time Play is pressed. If they can't load, a built-in synth plays instead. */
+const PIANO_SAMPLES = [];                                   // [midi, file]
+[['C', 0], ['Ds', 3], ['Fs', 6], ['A', 9]].forEach(([n, k]) => { for (let o = 1; o <= 8; o++){ const m = 12 * (o + 1) + k; if (m >= 33 && m <= 108) PIANO_SAMPLES.push([m, n + o]); } });
+const piano = { ctx: null, buffers: {}, loading: {}, out: null, live: [] };
+function pianoCtx(){
+  if (piano.ctx) return piano.ctx;
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  // a soft room echo, so it sounds like a piano in a room rather than in a box
+  const len = Math.floor(ctx.sampleRate * 1.8), ir = ctx.createBuffer(2, len, ctx.sampleRate);
+  for (let ch = 0; ch < 2; ch++){ const d = ir.getChannelData(ch); for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3.2); }
+  const verb = ctx.createConvolver(); verb.buffer = ir;
+  const wet = ctx.createGain(); wet.gain.value = 0.16;
+  const comp = ctx.createDynamicsCompressor(); comp.threshold.value = -14; comp.ratio.value = 3;
+  const master = ctx.createGain(); master.gain.value = 0.7;
+  master.connect(comp); master.connect(verb); verb.connect(wet); wet.connect(comp); comp.connect(ctx.destination);
+  piano.ctx = ctx; piano.out = master;
+  return ctx;
+}
+const nearestSample = m => PIANO_SAMPLES.reduce((b, x) => Math.abs(x[0] - m) < Math.abs(b[0] - m) ? x : b);
+function loadSample(file){
+  if (piano.buffers[file]) return Promise.resolve(piano.buffers[file]);
+  if (!piano.loading[file]) piano.loading[file] = fetch('piano/' + file + '.mp3')
+    .then(r => { if (!r.ok) throw new Error('missing ' + file); return r.arrayBuffer(); })
+    .then(a => new Promise((res, rej) => piano.ctx.decodeAudioData(a, res, rej)))
+    .then(buf => (piano.buffers[file] = buf))
+    .catch(e => { delete piano.loading[file]; throw e; });
+  return piano.loading[file];
+}
+// One piano key: struck at time t, held for d seconds, then the damper stops it
+function pianoNote(ctx, m, t, d, vel){
+  const [sm, file] = nearestSample(m), buf = piano.buffers[file];
+  const src = ctx.createBufferSource(), gn = ctx.createGain(), pan = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+  src.buffer = buf; src.playbackRate.value = Math.pow(2, (m - sm) / 12);
+  const end = Math.min(t + d, t + buf.duration / src.playbackRate.value);
+  gn.gain.setValueAtTime(vel, t);
+  gn.gain.setValueAtTime(vel, end);
+  gn.gain.setTargetAtTime(0, end, m < 50 ? 0.12 : 0.07);   // damper: low strings take a moment to stop
+  src.connect(gn);
+  if (pan){ pan.pan.value = Math.max(-0.5, Math.min(0.5, (m - 64) / 60)); gn.connect(pan); pan.connect(piano.out); } // low notes left, high right, like sitting at the keys
+  else gn.connect(piano.out);
+  src.start(t); src.stop(end + 0.6);
+  piano.live.push(src);
+}
+// Fallback when the recordings can't be loaded: a simple piano-like synth
+function synthNote(ctx, m, t, d, vel){
+  const real = new Float32Array([0, 1, 0.55, 0.35, 0.22, 0.14, 0.09, 0.05, 0.03]);
+  const o = ctx.createOscillator(), gn = ctx.createGain(), f = 440 * Math.pow(2, (m - 69) / 12);
+  o.setPeriodicWave(ctx.createPeriodicWave(real.map(() => 0), real)); o.frequency.value = f;
+  const ring = Math.max(0.6, 3.5 - (m - 40) * 0.05);
+  gn.gain.setValueAtTime(0, t); gn.gain.linearRampToValueAtTime(0.25 * vel, t + 0.005);
+  gn.gain.setTargetAtTime(0, t + 0.005, ring / 4); gn.gain.setTargetAtTime(0, t + d, 0.06);
+  const lp = ctx.createBiquadFilter(); lp.type = 'lowpass';
+  lp.frequency.setValueAtTime(Math.min(9000, f * 10), t); lp.frequency.setTargetAtTime(Math.min(4000, f * 3), t, 0.3);
+  o.connect(lp); lp.connect(gn); gn.connect(piano.out); o.start(t); o.stop(t + d + 0.5);
+  piano.live.push(o);
+}
+$('playBtn').addEventListener('click', async () => {
   const S = state.score; if (!S) return;
   stopPlayback();
   let ctx;
-  try { ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return; }
-  state.playCtx = ctx;
-  const now = ctx.currentTime + 0.15;
-  const master = ctx.createGain(); master.gain.value = 0.22; master.connect(ctx.destination);
-  // A simple piano-like sound: a bright start made of several overtones that fades away
-  const real = new Float32Array([0, 1, 0.55, 0.35, 0.22, 0.14, 0.09, 0.05, 0.03]);
-  const pianoWave = ctx.createPeriodicWave(real.map(() => 0), real);
-  for (const hand of ['R', 'L']) for (const ev of S.handsEvents[hand]) for (const m of ev.midis){
-    const t = now + ev.s * (S.unit || 0.15), d = Math.max(0.12, (ev.e - ev.s) * (S.unit || 0.15));
-    const o = ctx.createOscillator(), gn = ctx.createGain();
-    o.setPeriodicWave(pianoWave); o.frequency.value = 440 * Math.pow(2, (m - 69) / 12);
-    // low notes ring longer than high notes, like a real piano
-    const ring = Math.max(0.6, 3.5 - (m - 40) * 0.05);
-    gn.gain.setValueAtTime(0, t); gn.gain.linearRampToValueAtTime(1, t + 0.005);
-    gn.gain.setTargetAtTime(0, t + 0.005, ring / 4);          // natural fade while the key is held
-    gn.gain.setTargetAtTime(0, t + d, 0.06);                 // quick fade when the key is let go
-    // a low-pass filter softens the tone as the note fades, like piano strings
-    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass';
-    lp.frequency.setValueAtTime(Math.min(9000, 440 * Math.pow(2, (m - 69) / 12) * 10), t);
-    lp.frequency.setTargetAtTime(Math.min(4000, 440 * Math.pow(2, (m - 69) / 12) * 3), t, 0.3);
-    o.connect(lp); lp.connect(gn); gn.connect(master); o.start(t); o.stop(t + d + 0.5);
-  }
+  try { ctx = pianoCtx(); if (ctx.state === 'suspended') await ctx.resume(); } catch (e) { return; }
+  const run = state.playRun = (state.playRun || 0) + 1;
+  const unit = S.unit || 0.15, notes = [];
+  for (const hand of ['R', 'L']) for (const ev of S.handsEvents[hand]) for (const m of ev.midis)
+    notes.push({ m, s: ev.s * unit, d: Math.max(0.12, (ev.e - ev.s) * unit), vel: hand === 'R' ? 0.95 : 0.75 }); // melody a little louder
+  const btn = $('playBtn'), label = btn.textContent;
   $('stopBtn').disabled = false;
+  let real = true;
+  const files = [...new Set(notes.map(n => nearestSample(n.m)[1]))];
+  if (files.some(f => !piano.buffers[f])){
+    btn.disabled = true; btn.textContent = 'Loading piano…';
+    try { await Promise.all(files.map(loadSample)); } catch (e) { real = false; }
+    btn.disabled = !state.score; btn.textContent = label;
+    if (run !== state.playRun) return;                    // Stop was pressed while loading
+  }
+  const now = ctx.currentTime + 0.12;
+  for (const n of notes) (real ? pianoNote : synthNote)(ctx, n.m, now + n.s, n.d, n.vel);
+  const last = notes.reduce((x, n) => Math.max(x, n.s + n.d), 0);
+  clearTimeout(state.playTimer);
+  state.playTimer = setTimeout(() => { if (run === state.playRun) $('stopBtn').disabled = true; }, (last + 1.5) * 1000);
 });
 $('stopBtn').addEventListener('click', stopPlayback);
 function stopPlayback(){
-  if (state.playCtx){ try { state.playCtx.close(); } catch (e) {} state.playCtx = null; }
+  state.playRun = (state.playRun || 0) + 1;
+  clearTimeout(state.playTimer);
+  for (const src of piano.live){ try { src.stop(); } catch (e) {} }
+  piano.live = [];
   $('stopBtn').disabled = true;
 }
 
@@ -807,5 +865,5 @@ $('sendBtn').addEventListener('click', async () => {
 const _rebuild = rebuild;
 rebuild = function () { _rebuild(); $('sendBtn').disabled = !state.score; };
 $('fileInput').setAttribute('accept', 'video/*,audio/*,.mp4,.mov,.m4v,.webm,.mkv,.mp3,.wav,.m4a,.ogg,.flac');
-window.__transcribe = { state, analyze, buildScore };
+window.__transcribe = { state, analyze, buildScore, piano };
 })();
