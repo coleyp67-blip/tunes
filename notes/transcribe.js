@@ -1180,8 +1180,19 @@ function autoFindKeyboard(quiet){
   const sx = s.getContext('2d'); sx.drawImage(c, 0, 0, w, h);
   const d = sx.getImageData(0, 0, w, h).data, G = new Uint8Array(w * h);
   for (let i = 0; i < w * h; i++) G[i] = (d[i * 4] * 299 + d[i * 4 + 1] * 587 + d[i * 4 + 2] * 114) / 1000;
+  const RAW = G.slice();
+  // Judge light and dark against the brightest pixel nearby, not fixed levels: in some videos the white keys
+  // are a dim grey (dark room, glow in the middle), in others bright white.
+  const win = Math.max(16, Math.round(w * 0.03)), rb = new Uint8Array(w);
+  for (let y = 0; y < h; y++){
+    for (let x = 0; x < w; x++) rb[x] = RAW[y * w + x];
+    for (let x = 0; x < w; x++){
+      let m = 0; for (let u = Math.max(0, x - win); u <= Math.min(w - 1, x + win); u++) if (rb[u] > m) m = rb[u];
+      G[y * w + x] = Math.min(255, Math.round(255 * rb[x] / Math.max(140, m)));
+    }
+  }
   // A row across the black keys: dark runs of about the same width, about 60% of their spacing,
-  // spaced one or two white keys apart (groups of 2 and 3). Anything else (outlines, grid lines,
+  // spaced one or about two key-widths apart (groups of 2 and 3). Anything else (outlines, grid lines,
   // falling notes) is not a keyboard. Returns the black-key centres, or [] if the row doesn't look like one.
   const darkRuns = y => {
     const runs = []; let x = 0;
@@ -1201,7 +1212,7 @@ function autoFindKeyboard(quiet){
     const ds = [...dif].sort((p, q) => p - q), d0 = ds[Math.floor(ds.length * 0.25)];
     if (!(d0 > 0) || wm < 0.3 * d0 || wm > 0.9 * d0) return [];
     let one = 0, two = 0, bad = 0;
-    for (const v of dif){ const r = v / d0; if (r > 0.75 && r < 1.35) one++; else if (r > 1.6 && r < 2.6) two++; else bad++; }
+    for (const v of dif){ const r = v / d0; if (r > 0.75 && r < 1.3) one++; else if (r > 1.35 && r < 2.6) two++; else bad++; }   // real pianos ~1.5, drawn ones ~2
     if (one === 0 || two === 0 || bad > 0.25 * dif.length) return [];
     return c;
   };
@@ -1239,7 +1250,9 @@ function autoFindKeyboard(quiet){
   while (x1 < w - 1 && x1 < centers[centers.length - 1] + 3.2 * spacing && ok(x1 + 1)) x1++;
   // bottom: white keys are about 1.5–1.8x as long as black keys. Look there for the keyboard's bottom edge
   // (a dark line across); without one, use the usual proportion. (The background below can be light too.)
-  const darkFrac = y => { let n = 0; for (let x = x0; x <= x1; x++) if (G[y * w + x] < 110) n++; return n / (x1 - x0 + 1); };
+  // "dark" for the edge = much darker than the white keys themselves
+  const keyLight = (() => { const v = []; for (let x = x0; x <= x1; x++) v.push(RAW[yb * w + x]); v.sort((p, q) => p - q); return v[Math.floor(v.length * 0.8)] || 200; })();
+  const darkFrac = y => { let n = 0; for (let x = x0; x <= x1; x++) if (RAW[y * w + x] < 0.5 * keyLight) n++; return n / (x1 - x0 + 1); };
   let y1 = Math.min(h - 1, Math.round(y0 + blackLen / 0.6)), edge = 0.3;
   for (let y = Math.round(y0 + blackLen * 1.3); y <= Math.min(h - 1, y0 + blackLen * 2.1); y++){
     const f = darkFrac(y); if (f > edge){ edge = f; y1 = y; }
@@ -1261,7 +1274,12 @@ function fitKeys(){
   for (const f of [0.1, 0.2, 0.3, 0.42]){
     const y = Math.round(B.y0 + (B.y1 - B.y0) * f);
     const d = ctx.getImageData(Math.round(B.x0), y, W, 1).data;
-    const g = i => (d[i * 4] * 299 + d[i * 4 + 1] * 587 + d[i * 4 + 2] * 114) / 1000;
+    const raw = new Float32Array(W);
+    for (let i = 0; i < W; i++) raw[i] = (d[i * 4] * 299 + d[i * 4 + 1] * 587 + d[i * 4 + 2] * 114) / 1000;
+    // dark = much darker than the brightest pixel nearby (white keys can be dim grey in some videos)
+    const win = Math.max(16, Math.round(W * 0.03)), gv = new Float32Array(W);
+    for (let i = 0; i < W; i++){ let m = 0; for (let u = Math.max(0, i - win); u <= Math.min(W - 1, i + win); u++) if (raw[u] > m) m = raw[u]; gv[i] = 255 * raw[i] / Math.max(140, m); }
+    const g = i => gv[i];
     const runs = []; let x = 0;
     while (x < W){ if (g(x) < 100){ const a = x; while (x < W && g(x) < 100) x++; if (x - a >= 2 && x - a < W * 0.04) runs.push([a, x]); } else x++; }
     // black keys are all about the same width; thin lines between white keys are not black keys
@@ -1272,19 +1290,28 @@ function fitKeys(){
   let ww = (B.y1 - B.y0) * 0.16, firstLetter = null;
   if (centers.length >= 4){
     const diffs = centers.slice(1).map((v, i) => v - centers[i]).sort((a, b) => a - b);
-    const small = diffs.filter(v => v < diffs[Math.floor(diffs.length * 0.25)] * 1.5);
-    ww = small.reduce((a, b) => a + b, 0) / small.length;
+    const small = diffs.filter(v => v < diffs[Math.floor(diffs.length * 0.25)] * 1.3);
+    const inGroup = small.reduce((a, b) => a + b, 0) / small.length;   // black-key spacing inside a group
+    // white-key width: 5 black keys in a row span one octave = 7 white keys. (On a real piano the black
+    // keys in a group are spaced a bit wider than a white key, so their spacing alone isn't enough.)
+    const oct = [];
+    for (let i = 0; i + 5 < centers.length; i++){
+      const span = centers[i + 5] - centers[i];
+      if (span > 5.5 * inGroup && span < 8.5 * inGroup && centers.slice(i + 1, i + 6).every((v, j) => v - centers[i + j] < 2.6 * inGroup)) oct.push(span / 7);
+    }
+    oct.sort((a, b) => a - b);
+    ww = oct.length >= 2 ? oct[oct.length >> 1] : inGroup;
     const n0 = Math.round(W / ww); ww = W / n0;
     // groups of 2 (C# D#) and 3 (F# G# A#); each whole group votes for which letter the first key is
     const groups = []; let cur = [centers[0]];
-    for (let i = 1; i < centers.length; i++){ if (centers[i] - centers[i - 1] < 1.5 * ww) cur.push(centers[i]); else { groups.push(cur); cur = [centers[i]]; } }
+    for (let i = 1; i < centers.length; i++){ if (centers[i] - centers[i - 1] < 1.25 * inGroup) cur.push(centers[i]); else { groups.push(cur); cur = [centers[i]]; } }
     groups.push(cur);
     const votes = new Array(7).fill(0);
     groups.forEach((gr, gi) => {
       if (gr.length !== 2 && gr.length !== 3) return;
       if (gi === 0 && gr[0] < 1.2 * ww) return;          // might be cut off at the edge of the box
       if (gi === groups.length - 1 && W - gr[gr.length - 1] < 1.2 * ww) return;
-      const ok = gr.slice(1).every((v, i) => Math.abs(v - gr[i] - ww) < 0.35 * ww);
+      const ok = gr.slice(1).every((v, i) => Math.abs(v - gr[i] - inGroup) < 0.3 * inGroup);
       if (!ok) return;
       const after = Math.round(gr[0] / ww);            // white key to the right of the first black key
       votes[(((gr.length === 2 ? 1 : 4) - after) % 7 + 7) % 7] += 1;
