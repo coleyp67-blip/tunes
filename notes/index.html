@@ -32,6 +32,9 @@
 .trscore{background:var(--field);border-radius:12px}
 .trscore svg{width:100%;max-width:780px;min-width:560px;height:auto;display:block;margin:12px auto 20px;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.18),0 6px 20px rgba(0,0,0,.08)}
 .trscore.wide svg{max-width:1100px}
+.trwatch{margin-top:16px;padding:14px 16px;border:1px solid var(--line);border-radius:12px}
+.trwatch h3{margin:0 0 6px;font-size:18px}
+.trframe{display:block;width:100%;max-width:900px;height:auto;margin-top:12px;border-radius:8px;cursor:crosshair;touch-action:none;background:#000}
 .trnotes{margin-top:14px}
 .trnotes summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}
 .trnotes textarea{width:100%;margin-top:10px;font:14px/1.5 ui-monospace,Menlo,Consolas,monospace;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
@@ -236,7 +239,7 @@ select{font:16px "Schibsted Grotesk",sans-serif;min-height:44px;padding:6px 10px
 <section class="band alt2" id="video-band" aria-labelledby="tr-h">
   <div class="wrap">
     <h2 id="tr-h">Video of a piano song → sheet music</h2>
-    <p class="lede">Drop in a video (or a recording) of someone playing piano. The page listens to it, writes it out as printed piano sheet music (title, key signature, treble and bass staff, beamed notes) on upright or wide pages. Print it, or send it to the labeler above for the blue letter names in clear rows, Double-check and your library.</p>
+    <p class="lede">Drop in a video (or a recording) of someone playing piano. The page listens to it (and, if the video shows the keys, watches which keys are played), writes it out as printed piano sheet music (title, key signature, treble and bass staff, beamed notes) on upright or wide pages. Print it, or send it to the labeler above for the blue letter names in clear rows, Double-check and your library.</p>
     <div class="drop trdrop" id="tr-drop" role="button" tabindex="0">
       <strong>Drop a video or song here</strong>
       <small>MP4, MOV or WebM videos, or MP3, WAV and M4A audio. It stays on your computer.</small>
@@ -245,6 +248,17 @@ select{font:16px "Schibsted Grotesk",sans-serif;min-height:44px;padding:6px 10px
     <input type="file" id="tr-fileInput" hidden>
     <video id="tr-player" controls hidden playsinline></video>
     <div id="tr-section" hidden>
+      <div id="tr-watch" class="trwatch" hidden>
+        <h3>Watch the keyboard too</h3>
+        <p class="help">This video shows a picture, so the page can also <b>watch which keys are played</b>: keys that light up, or note bars falling onto the keys like in piano tutorials. The blue box should sit on the keys with a dot on every key. If it doesn’t, drag a new box around the keys (left end to right end, top of the keys to the bottom).</p>
+        <div class="trrow">
+          <label>Notes come from <select id="tr-source"><option value="both" selected>Sound + keyboard video (best)</option><option value="video">Keyboard video only</option><option value="sound">Sound only</option></select></label>
+          <label>Leftmost white key <select id="tr-firstKey"></select></label>
+          <button class="btn" id="tr-findKeys">Find the keys again</button>
+        </div>
+        <canvas id="tr-frame" class="trframe"></canvas>
+        <p class="help" id="tr-watchMsg"></p>
+      </div>
       <div class="trrow">
         <label>Start at (seconds) <input type="number" id="tr-startSec" value="0" min="0" step="1"></label>
         <label>Stop at (seconds) <input type="number" id="tr-endSec" value="0" min="0" step="1"></label>

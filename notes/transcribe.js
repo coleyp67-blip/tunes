@@ -66,6 +66,7 @@ async function loadFile(file){
   const player = $('player');
   player.src = URL.createObjectURL(file);
   player.hidden = false;
+  setupWatch(file, player.src);
   const dur = state.audioBuffer.duration;
   $('startSec').value = 0;
   $('endSec').value = Math.floor(dur);
@@ -91,11 +92,23 @@ $('analyzeBtn').addEventListener('click', async () => {
   try {
     state.analysis = await analyze(buf, start, end, $('mode').value, +$('sens').value);
     state.source = 'audio';
+    let seen = '';
+    const src = $('source').value;
+    if (watch.hasVideo && watch.keys && src !== 'sound'){
+      setStatus('Watching the keyboard in the video…'); setProgress(0);
+      const vr = framesToNotes(await watchKeys(start, end, p => setProgress(p)), start);
+      if (vr.notes.length){
+        const F = fuseNotes(state.analysis, vr.notes, vr.how, src === 'video');
+        state.analysis = { ...state.analysis, notes: F.notes };
+        seen = ` Watched the keyboard: saw ${vr.notes.length} key presses (${F.matched} matched the sound)` +
+          (F.useVideo ? ', so the notes come from the keys you can see, timed by the sound' + (F.fixed ? ` (plus ${F.fixed} heard under the hands)` : '') + '.' : `; the video saw too few keys, so the notes come from the sound${F.fixed ? ', with ' + F.fixed + ' pitches corrected from the video' : ''}.`);
+      } else seen = ' The video was watched too, but no keys were seen lighting up, so the notes come from the sound.';
+    }
     $('bpm').value = state.analysis.bpm;
     $('shift').value = 0;
     rebuild();
     const n = state.analysis.notes.length;
-    setStatus(n ? 'Found ' + n + ' notes. Guessed tempo: ' + state.analysis.bpm + ' BPM — change it in step 2 if the rhythm looks off.'
+    setStatus(n ? 'Found ' + n + ' notes. Guessed tempo: ' + state.analysis.bpm + ' BPM — change it below if the rhythm looks off.' + seen
                 : 'No clear notes were found. Try raising the sensitivity or choosing a different section.');
   } catch (err) {
     console.error(err);
@@ -1004,6 +1017,369 @@ async function buildPdf(){
   return new Blob([await doc.save()], { type: 'application/pdf' });
 }
 
+/* ============ Watching the keyboard in the video ============
+   Many piano videos show the keys from above: keys that light up when played and/or note bars
+   falling onto the keys. The page finds the keyboard in the picture, works out which key is which
+   from the pattern of black keys (groups of 2 and 3), then plays the video quickly in the
+   background and notes every moment a key lights up or a bar reaches it. Those notes are matched
+   with what the sound analysis heard: the video is great at WHICH key, the sound at WHEN. */
+const watch = { url: null, hasVideo: false, vw: 0, vh: 0, box: null, n: 0, firstMidi: 21, firstAuto: true, frame: null, keys: null };
+const WHITE_PC = [0, 2, 4, 5, 7, 9, 11];
+const isBlackPc = pc => [1, 3, 6, 8, 10].includes(pc);
+const keyName = m => SHARP_NAMES[m % 12] + (Math.floor(m / 12) - 1);
+
+function setupWatch(file, url){
+  watch.url = url; watch.hasVideo = false; watch.box = null; watch.keys = null; watch.frame = null; watch.firstAuto = true;
+  if (watch.vid){ try { watch.vid.pause(); watch.vid.removeAttribute('src'); watch.vid.load(); } catch (e) {} watch.vid = null; }
+  $('watch').hidden = true;
+  if (!/^video\//.test(file.type) && !/\.(mp4|mov|m4v|webm|mkv)$/i.test(file.name)) return;
+  const v = document.createElement('video');
+  v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = url;
+  v.addEventListener('loadedmetadata', async () => {
+    if (!v.videoWidth) return;                       // sound only
+    watch.vid = v; watch.vw = v.videoWidth; watch.vh = v.videoHeight; watch.hasVideo = true;
+    $('watch').hidden = false;
+    await grabFrame(Math.min(v.duration * 0.4, 20));
+    autoFindKeyboard();
+  }, { once: true });
+}
+
+// Shows one still picture of the video in the box, for finding and checking the keyboard
+async function grabFrame(t){
+  const v = watch.vid;
+  await new Promise(res => { const done = () => res(); v.addEventListener('seeked', done, { once: true }); v.currentTime = Math.max(0, t); setTimeout(done, 3000); });
+  const c = document.createElement('canvas'); c.width = watch.vw; c.height = watch.vh;
+  c.getContext('2d').drawImage(v, 0, 0);
+  watch.frame = c;
+  drawWatchFrame();
+}
+
+/* Finds the keyboard: the rows where many short dark runs (black keys) sit between light runs */
+function autoFindKeyboard(){
+  const c = watch.frame; if (!c) return;
+  const k = Math.min(1, 640 / c.width), w = Math.round(c.width * k), h = Math.round(c.height * k);
+  const s = document.createElement('canvas'); s.width = w; s.height = h;
+  const sx = s.getContext('2d'); sx.drawImage(c, 0, 0, w, h);
+  const d = sx.getImageData(0, 0, w, h).data, G = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) G[i] = (d[i * 4] * 299 + d[i * 4 + 1] * 587 + d[i * 4 + 2] * 114) / 1000;
+  const darkRuns = y => {                               // black-key-sized dark runs with light on both sides
+    const out = []; let x = 0;
+    while (x < w){
+      if (G[y * w + x] < 100){ const a = x; while (x < w && G[y * w + x] < 100) x++;
+        const len = x - a;
+        const lightL = Math.max(G[y * w + Math.max(0, a - 1)], G[y * w + Math.max(0, a - 2)], G[y * w + Math.max(0, a - 3)]);
+        const lightR = Math.max(G[y * w + Math.min(w - 1, x)], G[y * w + Math.min(w - 1, x + 1)], G[y * w + Math.min(w - 1, x + 2)]);
+        if (a > 0 && x < w && len >= w * 0.003 && len <= w * 0.035 && lightL > 140 && lightR > 140) out.push((a + x) / 2);
+      } else x++;
+    }
+    return out;
+  };
+  const score = new Array(h).fill(0);
+  for (let y = 0; y < h; y++) score[y] = darkRuns(y).length;
+  // the longest stretch of rows with lots of black keys
+  let best = null;
+  for (let y = 0; y < h;){
+    if (score[y] < 7){ y++; continue; }
+    const a = y; let gap = 0;
+    while (y < h && (score[y] >= 7 || (gap < 2 && ++gap))){ if (score[y] >= 7) gap = 0; y++; }
+    const len = y - a, tot = score.slice(a, y).reduce((p, q) => p + q, 0);
+    if (!best || tot > best.tot) best = { a, b: y - 1, tot, len };
+  }
+  if (!best || best.len < 3){ $('watchMsg').textContent = 'Couldn’t find the piano keys in this picture. Drag a box around the keys (left end to right end, top of the keys to the bottom).'; watch.box = null; drawWatchFrame(); return; }
+  const mid = Math.round((best.a + best.b) / 2), centers = darkRuns(mid);
+  const below = Math.min(h - 1, best.b + Math.max(2, Math.round((best.b - best.a) * 0.4)));
+  // left/right ends: follow the light white keys out from the outermost black keys
+  const light = x => G[below * w + x] > 140 || (G[below * w + x] < 140 && G[below * w + Math.max(0, x - 2)] > 140) || (G[below * w + Math.min(w - 1, x + 2)] > 140);
+  let x0 = Math.floor(centers[0]), x1 = Math.ceil(centers[centers.length - 1]);
+  while (x0 > 0 && light(x0 - 1)) x0--;
+  while (x1 < w - 1 && light(x1 + 1)) x1++;
+  // bottom: keep going down while the keys are mostly light
+  let y1 = best.b;
+  const rowLight = y => { let n = 0; for (let x = x0; x <= x1; x++) if (G[y * w + x] > 140) n++; return n / (x1 - x0 + 1); };
+  while (y1 + 1 < h && rowLight(y1 + 1) > 0.55) y1++;
+  let y0 = best.a;
+  while (y0 > 0 && score[y0 - 1] >= 3) y0--;
+  watch.box = { x0: x0 / k, y0: y0 / k, x1: (x1 + 1) / k, y1: (y1 + 1) / k };
+  fitKeys();
+}
+
+/* Inside the box: how wide a white key is, and which letter the leftmost key is */
+function fitKeys(){
+  const B = watch.box, c = watch.frame; if (!B || !c) return;
+  const W = Math.round(B.x1 - B.x0), ctx = c.getContext('2d');
+  // read the black keys along a few heights; hands and fingers can hide some, so keep the most complete row
+  let centers = [];
+  for (const f of [0.1, 0.2, 0.3, 0.42]){
+    const y = Math.round(B.y0 + (B.y1 - B.y0) * f);
+    const d = ctx.getImageData(Math.round(B.x0), y, W, 1).data;
+    const g = i => (d[i * 4] * 299 + d[i * 4 + 1] * 587 + d[i * 4 + 2] * 114) / 1000;
+    const runs = []; let x = 0;
+    while (x < W){ if (g(x) < 100){ const a = x; while (x < W && g(x) < 100) x++; if (x - a >= 2 && x - a < W * 0.04) runs.push([a, x]); } else x++; }
+    // black keys are all about the same width; thin lines between white keys are not black keys
+    const lens = runs.map(r => r[1] - r[0]).sort((p, q) => p - q), typical = lens[lens.length >> 1] || 0;
+    const cs = runs.filter(r => r[1] - r[0] >= 0.55 * typical && r[1] - r[0] <= 1.8 * typical).map(r => (r[0] + r[1]) / 2);
+    if (cs.length > centers.length) centers = cs;
+  }
+  let ww = (B.y1 - B.y0) * 0.16, firstLetter = null;
+  if (centers.length >= 4){
+    const diffs = centers.slice(1).map((v, i) => v - centers[i]).sort((a, b) => a - b);
+    const small = diffs.filter(v => v < diffs[Math.floor(diffs.length * 0.25)] * 1.5);
+    ww = small.reduce((a, b) => a + b, 0) / small.length;
+    const n0 = Math.round(W / ww); ww = W / n0;
+    // groups of 2 (C# D#) and 3 (F# G# A#); each whole group votes for which letter the first key is
+    const groups = []; let cur = [centers[0]];
+    for (let i = 1; i < centers.length; i++){ if (centers[i] - centers[i - 1] < 1.5 * ww) cur.push(centers[i]); else { groups.push(cur); cur = [centers[i]]; } }
+    groups.push(cur);
+    const votes = new Array(7).fill(0);
+    groups.forEach((gr, gi) => {
+      if (gr.length !== 2 && gr.length !== 3) return;
+      if (gi === 0 && gr[0] < 1.2 * ww) return;          // might be cut off at the edge of the box
+      if (gi === groups.length - 1 && W - gr[gr.length - 1] < 1.2 * ww) return;
+      const ok = gr.slice(1).every((v, i) => Math.abs(v - gr[i] - ww) < 0.35 * ww);
+      if (!ok) return;
+      const after = Math.round(gr[0] / ww);            // white key to the right of the first black key
+      votes[(((gr.length === 2 ? 1 : 4) - after) % 7 + 7) % 7] += 1;
+    });
+    const top = Math.max(...votes);
+    if (top > 0) firstLetter = votes.indexOf(top);
+  }
+  watch.n = Math.max(7, Math.round(W / ww));
+  if (watch.firstAuto && firstLetter !== null){
+    // the octave: 88 keys start at A0; otherwise put middle C near the middle of the keyboard
+    let bestM = null;
+    for (let oct = 0; oct <= 5; oct++){
+      const m = 12 * (oct + 1) + WHITE_PC[firstLetter];
+      if (m < 21) continue;
+      const midM = whiteMidi(m, Math.floor(watch.n / 2));
+      const sc = watch.n >= 50 ? Math.abs(m - 21) : Math.abs(midM - 62);
+      if (bestM === null || sc < bestM.sc) bestM = { m, sc };
+    }
+    watch.firstMidi = bestM ? bestM.m : 21;
+  }
+  fillFirstKeySelect();
+  layoutKeys();
+}
+function whiteMidi(first, i){ let m = first, k = 0; while (k < i){ m++; if (!isBlackPc(m % 12)) k++; } return m; }
+function fillFirstKeySelect(){
+  const sel = $('firstKey'); sel.innerHTML = '';
+  for (let m = 21; m <= 96; m++) if (!isBlackPc(m % 12)){ const o = document.createElement('option'); o.value = m; o.textContent = keyName(m); sel.appendChild(o); }
+  sel.value = watch.firstMidi;
+}
+/* Where every key is: a spot to watch on each key, and a spot in the strip just above the keys */
+function layoutKeys(){
+  const B = watch.box; if (!B) return;
+  const ww = (B.x1 - B.x0) / watch.n, H = B.y1 - B.y0, keys = [];
+  let m = watch.firstMidi;
+  for (let i = 0; i < watch.n; i++){
+    const wm = whiteMidi(watch.firstMidi, i);
+    // two spots on each white key: near the front, and up between the black keys (hands rarely cover both)
+    const bl = i > 0 && isBlackPc((wm - 1) % 12), br = i + 1 < watch.n && isBlackPc((wm + 1) % 12);
+    const ux0 = B.x0 + i * ww + (bl ? 0.32 * ww : 0.1 * ww), ux1 = B.x0 + (i + 1) * ww - (br ? 0.32 * ww : 0.1 * ww);
+    keys.push({ m: wm, black: false, x: B.x0 + (i + 0.5) * ww, y: B.y0 + H * 0.82, pts: [[B.x0 + (i + 0.5) * ww, B.y0 + H * 0.82, 0.15], [(ux0 + ux1) / 2, B.y0 + H * 0.38, 0.08]] });
+    if (br) keys.push({ m: wm + 1, black: true, x: B.x0 + (i + 1) * ww, y: B.y0 + H * 0.33, pts: [[B.x0 + (i + 1) * ww, B.y0 + H * 0.25, 0.1], [B.x0 + (i + 1) * ww, B.y0 + H * 0.45, 0.1]] });
+  }
+  watch.keys = keys.sort((a, b) => a.m - b.m); watch.ww = ww;
+  watch.stripY = B.y0 - Math.max(3, H * 0.07);
+  $('watchMsg').textContent = `Found ${watch.n} white keys, from ${keyName(watch.keys[0].m)} to ${keyName(watch.keys[watch.keys.length - 1].m)}. ` +
+    'If the blue box isn’t on the keys, drag a new box around them. If the note names are off, change “Leftmost white key”.';
+  drawWatchFrame();
+}
+function drawWatchFrame(){
+  const cv = $('frame'), c = watch.frame; if (!c) return;
+  cv.width = c.width; cv.height = c.height;
+  const x = cv.getContext('2d'); x.drawImage(c, 0, 0);
+  const B = watch.drag || watch.box; if (!B) return;
+  const lw = Math.max(2, c.width / 400);
+  x.strokeStyle = '#2f7bff'; x.lineWidth = lw * 1.5; x.strokeRect(B.x0, B.y0, B.x1 - B.x0, B.y1 - B.y0);
+  if (watch.drag || !watch.keys) return;
+  x.font = `bold ${Math.max(11, watch.ww * 0.55)}px sans-serif`; x.textAlign = 'center';
+  for (const k of watch.keys){
+    x.fillStyle = k.black ? '#ffb547' : '#2f7bff';
+    x.beginPath(); x.arc(k.x, k.y, Math.max(2, watch.ww * 0.12), 0, 7); x.fill();
+    if (k.m % 12 === 0){ x.fillStyle = '#2f7bff'; x.fillText(keyName(k.m), k.x, B.y1 + Math.max(14, watch.ww * 0.7)); }
+  }
+  if (watch.stripY > 0){ x.setLineDash([lw * 3, lw * 2]); x.strokeStyle = '#ffb547'; x.lineWidth = lw; x.beginPath(); x.moveTo(B.x0, watch.stripY); x.lineTo(B.x1, watch.stripY); x.stroke(); x.setLineDash([]); }
+}
+// drag a box on the picture to show where the keys are
+(function(){
+  const cv = $('frame'); let start = null;
+  const pt = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * cv.width / r.width, (e.clientY - r.top) * cv.height / r.height]; };
+  cv.addEventListener('pointerdown', e => { if (!watch.frame) return; start = pt(e); cv.setPointerCapture(e.pointerId); });
+  cv.addEventListener('pointermove', e => { if (!start) return; const p = pt(e);
+    watch.drag = { x0: Math.min(start[0], p[0]), y0: Math.min(start[1], p[1]), x1: Math.max(start[0], p[0]), y1: Math.max(start[1], p[1]) }; drawWatchFrame(); });
+  cv.addEventListener('pointerup', () => { if (!start) return; start = null; const B = watch.drag; watch.drag = null;
+    if (B && B.x1 - B.x0 > 30 && B.y1 - B.y0 > 8){ watch.box = B; watch.firstAuto = true; fitKeys(); } else drawWatchFrame(); });
+})();
+$('firstKey').addEventListener('change', () => { watch.firstMidi = +$('firstKey').value; watch.firstAuto = false; layoutKeys(); });
+$('findKeys').addEventListener('click', async () => { if (!watch.vid) return; watch.firstAuto = true;
+  await grabFrame(((+$('startSec').value || 0) + (+$('endSec').value || watch.vid.duration)) / 2); autoFindKeyboard(); });
+
+/* Plays the section quickly (muted, out of sight) and records, for every key, how it looks in each frame */
+async function watchKeys(startSec, endSec, onProgress){
+  const v = watch.vid, K = watch.keys, B = watch.box;
+  const ww = watch.ww, stripOk = watch.stripY > 2;
+  // a small copy of the keyboard area is enough
+  const top = Math.max(0, Math.floor((stripOk ? watch.stripY : B.y0) - 2)), bot = Math.min(watch.vh, Math.ceil(B.y1));
+  const left = Math.max(0, Math.floor(B.x0)), right = Math.min(watch.vw, Math.ceil(B.x1));
+  const sc = Math.min(1, 900 / (right - left));
+  const cw = Math.max(1, Math.round((right - left) * sc)), ch = Math.max(1, Math.round((bot - top) * sc));
+  const cv = document.createElement('canvas'); cv.width = cw; cv.height = ch;
+  const cx = cv.getContext('2d', { willReadFrequently: true });
+  const P = (X, Y) => [Math.round((X - left) * sc), Math.round((Y - top) * sc)];
+  const spots = [];
+  K.forEach((k, ki) => k.pts.forEach(([X, Y, rr]) => { const [px, py] = P(X, Y); spots.push({ ki, px, py, r: Math.max(1, Math.round(ww * sc * rr)) }); }));
+  const stripRow = stripOk ? P(0, watch.stripY)[1] : -1;
+  const frames = [];
+  const sample = t => {
+    cx.drawImage(v, left, top, right - left, bot - top, 0, 0, cw, ch);
+    const d = cx.getImageData(0, 0, cw, ch).data;
+    const keyCol = new Uint8Array(spots.length * 3);
+    spots.forEach((s, i) => { let r = 0, g = 0, b = 0, n = 0;
+      for (let y = s.py - s.r; y <= s.py + s.r; y++) for (let x = s.px - s.r; x <= s.px + s.r; x++){
+        if (x < 0 || y < 0 || x >= cw || y >= ch) continue; const o = (y * cw + x) * 4; r += d[o]; g += d[o + 1]; b += d[o + 2]; n++; }
+      keyCol[i * 3] = r / n; keyCol[i * 3 + 1] = g / n; keyCol[i * 3 + 2] = b / n; });
+    const strip = stripRow >= 0 ? d.slice(stripRow * cw * 4, (stripRow + 1) * cw * 4) : null;
+    frames.push({ t, keyCol, strip });
+  };
+  v.pause(); v.playbackRate = 1;
+  await new Promise(res => { v.addEventListener('seeked', res, { once: true }); v.currentTime = startSec; setTimeout(res, 3000); });
+  const rate = Math.min(3, Math.max(1, (endSec - startSec) / 20));
+  await new Promise(resolve => {
+    let stop = false;
+    const finish = () => { if (stop) return; stop = true; v.pause(); resolve(); };
+    const onFrame = (now, meta) => {
+      if (stop) return;
+      const t = meta ? meta.mediaTime : v.currentTime;
+      if (t >= endSec || v.ended){ finish(); return; }
+      sample(t); onProgress && onProgress((t - startSec) / (endSec - startSec));
+      if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(onFrame); else requestAnimationFrame(() => onFrame(0, null));
+    };
+    v.addEventListener('ended', finish, { once: true });
+    v.playbackRate = rate;
+    v.play().then(() => { if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(onFrame); else requestAnimationFrame(() => onFrame(0, null)); }, finish);
+    setTimeout(finish, ((endSec - startSec) / rate + 30) * 1000);   // never hang
+  });
+  v.playbackRate = 1;
+  return { frames, cw, sc, left, K, spots };
+}
+
+/* Turns the recorded frames into notes: a key counts as played while it is lit up (a strong colour
+   change from how it normally looks) or while a falling bar is crossing the strip just above it. */
+function framesToNotes(rec, startSec){
+  const { frames, cw, sc, left, K, spots } = rec, NF = frames.length; if (NF < 4) return { notes: [], how: 'none' };
+  const med = arr => { const a = Array.from(arr).sort((p, q) => p - q); return a[a.length >> 1]; };
+  const step = Math.max(1, Math.floor(NF / 300));
+  // how each key and each strip pixel normally looks (the most common colour)
+  const baseKey = new Float32Array(spots.length * 3);
+  for (let i = 0; i < spots.length * 3; i++){ const v = []; for (let f = 0; f < NF; f += step) v.push(frames[f].keyCol[i]); baseKey[i] = med(v); }
+  const hasStrip = !!frames[0].strip, baseStrip = new Float32Array(cw * 3);
+  if (hasStrip) for (let x = 0; x < cw; x++) for (let c = 0; c < 3; c++){ const v = []; for (let f = 0; f < NF; f += step) v.push(frames[f].strip[x * 4 + c]); baseStrip[x * 3 + c] = med(v); }
+  const sat = (r, g, b) => { const mx = Math.max(r, g, b), mn = Math.min(r, g, b); return mx ? (mx - mn) / mx : 0; };
+  const hue = (r, g, b) => { const mx = Math.max(r, g, b), mn = Math.min(r, g, b); if (mx === mn) return 0; let h;
+    if (mx === r) h = ((g - b) / (mx - mn)) % 6; else if (mx === g) h = (b - r) / (mx - mn) + 2; else h = (r - g) / (mx - mn) + 4; return (h * 60 + 360) % 360; };
+  const skin = (r, g, b) => { const h = hue(r, g, b), s = sat(r, g, b); return h >= 5 && h <= 45 && s > 0.12 && s < 0.6 && r > 90; };
+  const ww = watch.ww * sc, x0 = (watch.box.x0 - left) * sc;
+  const idxOf = new Map(K.map((k, i) => [k.m, i]));
+  const on = K.map(() => new Uint8Array(NF));
+  let stripHits = 0, litHits = 0;
+  frames.forEach((fr, f) => {
+    // 1) keys that light up
+    spots.forEach((sp, i) => {
+      const r = fr.keyCol[i * 3], g = fr.keyCol[i * 3 + 1], b = fr.keyCol[i * 3 + 2];
+      const br = baseKey[i * 3], bg = baseKey[i * 3 + 1], bb = baseKey[i * 3 + 2];
+      const dist = Math.hypot(r - br, g - bg, b - bb);
+      if (dist > 70 && sat(r, g, b) > 0.42 && Math.max(r, g, b) > 110 && sat(r, g, b) > sat(br, bg, bb) + 0.25 && !skin(r, g, b) && !on[sp.ki][f]){ on[sp.ki][f] = 1; litHits++; }
+    });
+    // 2) bars crossing the strip just above the keys
+    if (!hasStrip) return;
+    const act = new Uint8Array(cw);
+    for (let x = 0; x < cw; x++){ const o = x * 4;
+      const r = fr.strip[o], g = fr.strip[o + 1], b = fr.strip[o + 2];
+      act[x] = Math.hypot(r - baseStrip[x * 3], g - baseStrip[x * 3 + 1], b - baseStrip[x * 3 + 2]) > 60 && !skin(r, g, b) ? 1 : 0; }
+    for (let x = 0; x < cw;){
+      if (!act[x]){ x++; continue; }
+      const a = x; while (x < cw && act[x]) x++;
+      const wr = x - a, mid = (a + x) / 2;
+      if (wr < 0.25 * ww) continue;                      // a speck, not a bar
+      const hits = [];
+      if (wr < 0.75 * ww){                              // narrow bar: black key (or the closest key)
+        let best = null; for (const k of K){ const kx = (k.x - left) * sc, dd = Math.abs(kx - mid) + (k.black ? 0 : 0.2 * ww); if (!best || dd < best.dd) best = { k, dd }; }
+        hits.push(best.k.m);
+      } else {                                           // wide bar(s): one white key per key-width
+        const n = Math.max(1, Math.round(wr / ww)), i0 = Math.floor((a + 0.3 * ww - x0) / ww);
+        for (let j = 0; j < n; j++){ const wk = K.filter(k => !k.black)[i0 + j]; if (wk) hits.push(wk.m); }
+      }
+      for (const m of hits){ const i = idxOf.get(m); if (i !== undefined){ on[i][f] = 1; stripHits++; } }
+    }
+  });
+  // runs of "on" frames become notes
+  const notes = [];
+  K.forEach((k, i) => {
+    for (let f = 0; f < NF;){
+      if (!on[i][f]){ f++; continue; }
+      const a = f; while (f < NF && on[i][f]) f++;
+      if (f - a < 2) continue;
+      const end = f < NF ? frames[f].t : frames[NF - 1].t + 0.04;
+      notes.push({ midi: k.m, start: frames[a].t - startSec, end: end - startSec, strength: 1, seen: true });
+    }
+  });
+  notes.sort((p, q) => p.start - q.start || p.midi - q.midi);
+  return { notes, how: stripHits > litHits ? 'bars' : 'lit' };
+}
+
+/* Puts the two together. Lines the video up with the sound (any small delay, and the octave in
+   case the keyboard's octave was guessed wrong), then either uses the video's keys with the sound's
+   timing, or (if the video saw only a few keys) uses the sound and fixes pitches the video disagrees on. */
+function fuseNotes(audio, video, how, videoOnly){
+  const A = audio.notes;
+  let best = { score: -1, shift: 0, lag: 0 };
+  for (const shift of [-24, -12, 0, 12, 24]) for (let lag = -0.4; lag <= 0.401; lag += 0.02){
+    let score = 0;
+    for (const v of video){ if (A.some(a => a.midi === v.midi + shift && Math.abs(a.start - (v.start + lag)) < 0.09)) score++; }
+    if (score > best.score || (score === best.score && Math.abs(lag) + Math.abs(shift) / 100 < Math.abs(best.lag) + Math.abs(best.shift) / 100)) best = { score, shift, lag };
+  }
+  if (best.score < 3) best = { score: best.score, shift: 0, lag: 0 };
+  let V = video.map(v => ({ ...v, midi: v.midi + best.shift, start: Math.max(0, v.start + best.lag), end: v.end + best.lag }));
+  // A key that blinks off for a moment (a hand passing over it) is still one note, unless the sound
+  // hears that key struck again right then.
+  V.sort((p, q) => p.midi - q.midi || p.start - q.start);
+  const joined = [];
+  for (const v of V){
+    const prev = joined[joined.length - 1];
+    const restruck = A.some(a => a.midi % 12 === v.midi % 12 && Math.abs(a.start - v.start) < 0.1);
+    if (prev && prev.midi === v.midi && v.start - prev.end < 0.9 && !restruck) prev.end = Math.max(prev.end, v.end);
+    else joined.push({ ...v });
+  }
+  V = joined.sort((p, q) => p.start - q.start || p.midi - q.midi);
+  const useVideo = videoOnly || A.length === 0 || V.length >= 0.5 * A.length;
+  let notes, fixed = 0;
+  if (useVideo){
+    notes = V.map(v => {
+      // the sound knows the exact moment a key was struck: snap to it when one is close
+      let near = A.filter(a => Math.abs(a.start - v.start) < 0.08).sort((p, q) => Math.abs(p.start - v.start) - Math.abs(q.start - v.start))[0];
+      // a key the hand hid when it was struck: the sound heard it start earlier
+      const early = A.filter(a => a.midi === v.midi && a.start < v.start - 0.08 && a.start > v.start - 0.7 && a.end > v.start - 0.05).sort((p, q) => q.start - p.start)[0];
+      if (early && !V.some(x => x !== v && x.midi === v.midi && x.end > early.start && x.start < v.start)) near = early;
+      return near ? { ...v, start: near.start, end: Math.max(near.start + 0.05, v.end) } : v;
+    });
+    // keys hidden under a hand: keep clear notes the sound heard where the video saw nothing nearby
+    for (const a of A){
+      if (a.end - a.start < 0.15 || (a.strength || 0) < 0.15) continue;
+      if (V.some(v => Math.abs(v.start - a.start) < 0.15 && (v.midi === a.midi || [1, 2, 12, 24].includes(Math.abs(v.midi - a.midi))))) continue;
+      if (V.some(v => v.midi === a.midi && v.start < a.start + 0.1 && v.end > a.start)) continue;
+      notes.push({ ...a, heard: true }); fixed++;
+    }
+    notes.sort((p, q) => p.start - q.start || p.midi - q.midi);
+  } else {
+    notes = A.map(a => {
+      const v = V.find(x => Math.abs(x.start - a.start) < 0.15 && [1, 12, 2].includes(Math.abs(x.midi - a.midi)));
+      if (v && !V.some(x => x.midi === a.midi && Math.abs(x.start - a.start) < 0.15)){ fixed++; return { ...a, midi: v.midi }; }
+      return a;
+    });
+  }
+  return { notes, useVideo, fixed, matched: best.score, shift: best.shift, lag: best.lag, how };
+}
+
 // ---------- website glue ----------
 function download(blob, filename){
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = filename;
@@ -1033,5 +1409,5 @@ $('sendBtn').addEventListener('click', async () => {
 const _rebuild = rebuild;
 rebuild = function () { _rebuild(); $('sendBtn').disabled = !state.score; };
 $('fileInput').setAttribute('accept', 'video/*,audio/*,.mp4,.mov,.m4v,.webm,.mkv,.mp3,.wav,.m4a,.ogg,.flac');
-window.__transcribe = { state, analyze, buildScore, piano, rebuild: () => rebuild(), buildPdf };
+window.__transcribe = { state, analyze, buildScore, piano, rebuild: () => rebuild(), buildPdf, watch };
 })();
