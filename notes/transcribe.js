@@ -100,8 +100,14 @@ $('analyzeBtn').addEventListener('click', async () => {
       if (vr.notes.length){
         const F = fuseNotes(state.analysis, vr.notes, vr.how, src === 'video');
         state.analysis = { ...state.analysis, notes: F.notes };
-        seen = ` Watched the keyboard: saw ${vr.notes.length} key presses (${F.matched} matched the sound)` +
-          (F.useVideo ? ', so the notes come from the keys you can see, timed by the sound' + (F.fixed ? ` (plus ${F.fixed} heard under the hands)` : '') + '.' : `; the video saw too few keys, so the notes come from the sound${F.fixed ? ', with ' + F.fixed + ' pitches corrected from the video' : ''}.`);
+        const fixedKeys = F.shift ? ` (the keyboard was ${Math.abs(F.shift / 12)} octave${Math.abs(F.shift) > 12 ? 's' : ''} ${F.shift > 0 ? 'higher' : 'lower'} than its labels; fixed)` : '';
+        const sync = Math.abs(F.lag) > 0.15 ? ` The video's picture was ${Math.abs(F.lag).toFixed(1)} s ${F.lag > 0 ? 'ahead of' : 'behind'} its sound; lined up.` : '';
+        if (F.mode === 'both') seen = ` Watched the keyboard: ${F.matched} notes were both seen and heard${fixedKeys}` +
+          (F.seenOnly ? `, ${F.seenOnly} only seen` : '') + (F.heardOnly ? `, ${F.heardOnly} only heard (hidden keys)` : '') + '. Each note is written once.' + sync;
+        else if (F.mode === 'video') seen = ` Notes taken from the keys seen in the video (${vr.notes.length} key presses).`;
+        else if (F.why === 'keys') seen = ` The keys seen in the video were about ${Math.abs(F.shift)} key${Math.abs(F.shift) > 1 ? 's' : ''} ${F.shift > 0 ? 'lower' : 'higher'} than what was heard, so the key names look wrong. The notes come from the sound for now. Check “Leftmost white key” (or press “Find the keys again”) and make the sheet music again.`;
+        else seen = F.why === 'few' ? ' The video showed only a few keys being played, so the notes come from the sound.'
+          : ` The keys seen in the video didn't line up with the sound (only ${F.matched} matched), so the notes come from the sound. Check that the blue box is on the keys and “Leftmost white key” is right, or choose “Keyboard video only”.`;
       } else seen = ' The video was watched too, but no keys were seen lighting up, so the notes come from the sound.';
     }
     $('bpm').value = state.analysis.bpm;
@@ -1327,57 +1333,103 @@ function framesToNotes(rec, startSec){
   return { notes, how: stripHits > litHits ? 'bars' : 'lit' };
 }
 
-/* Puts the two together. Lines the video up with the sound (any small delay, and the octave in
-   case the keyboard's octave was guessed wrong), then either uses the video's keys with the sound's
-   timing, or (if the video saw only a few keys) uses the sound and fixes pitches the video disagrees on. */
+/* Puts the two together into ONE set of notes (never two copies of the song).
+   1. Line them up: find the time offset and pitch offset where what was seen and what was heard
+      agree most (fixes a video that's a little out of sync, a wrong octave or a wrong leftmost key).
+   2. Pair them one to one: a key seen AND heard becomes one note (the key from the video, the exact
+      start from the sound, the length from the video).
+   3. Leftovers are checked, not just added: a key only seen is kept if it's a real press; a note only
+      heard is kept only if it's loud and clear, the video saw nothing there, and it isn't just an
+      overtone (an echo an octave or a fifth above a key being held).
+   4. If the two can't be lined up at all, they are NOT mixed: one source is used, and the page says why. */
 function fuseNotes(audio, video, how, videoOnly){
-  const A = audio.notes;
-  let best = { score: -1, shift: 0, lag: 0 };
-  for (const shift of [-24, -12, 0, 12, 24]) for (let lag = -0.4; lag <= 0.401; lag += 0.02){
-    let score = 0;
-    for (const v of video){ if (A.some(a => a.midi === v.midi + shift && Math.abs(a.start - (v.start + lag)) < 0.09)) score++; }
-    if (score > best.score || (score === best.score && Math.abs(lag) + Math.abs(shift) / 100 < Math.abs(best.lag) + Math.abs(best.shift) / 100)) best = { score, shift, lag };
+  const A = audio.notes.map(a => ({ ...a }));
+  // --- 1. line up: vote over every (seen, heard) pair for a pitch difference and a time difference
+  const votes = new Map();
+  for (const v of video) for (const a of A){
+    const lag = a.start - v.start, d = a.midi - v.midi;
+    if (Math.abs(lag) > 1.5 || Math.abs(d) > 24) continue;
+    const k = d + ',' + Math.round(lag / 0.03);
+    votes.set(k, (votes.get(k) || 0) + 1);
   }
-  if (best.score < 3) best = { score: best.score, shift: 0, lag: 0 };
-  let V = video.map(v => ({ ...v, midi: v.midi + best.shift, start: Math.max(0, v.start + best.lag), end: v.end + best.lag }));
-  // A key that blinks off for a moment (a hand passing over it) is still one note, unless the sound
-  // hears that key struck again right then.
+  const at = (d, b) => votes.get(d + ',' + b) || 0;
+  let best = { score: 0, shift: 0, bin: 0 };
+  for (const k of votes.keys()){
+    const [d, b] = k.split(',').map(Number);
+    const sc = at(d, b - 1) + at(d, b) + at(d, b + 1) + (d % 12 === 0 ? 0.5 : 0) + (d === 0 ? 0.5 : 0) - Math.abs(b) * 0.001;
+    if (sc > best.score) best = { score: sc, shift: d, bin: b };
+  }
+  // a shift that isn't whole octaves means the key names were off: only trust it if clearly better
+  if (best.shift % 12 !== 0){
+    let oct = { score: 0 };
+    for (const k of votes.keys()){ const [d, b] = k.split(',').map(Number); if (d % 12) continue;
+      const sc = at(d, b - 1) + at(d, b) + at(d, b + 1); if (sc > oct.score) oct = { score: sc, shift: d, bin: b }; }
+    if (oct.score * 1.5 >= best.score && oct.score > 0) best = oct;
+  }
+  // fine-tune the delay from the pairs that agree
+  const pairsLag = [];
+  for (const v of video) for (const a of A) if (a.midi === v.midi + best.shift && Math.abs(a.start - v.start - best.bin * 0.03) < 0.06) pairsLag.push(a.start - v.start);
+  pairsLag.sort((p, q) => p - q);
+  const lag = pairsLag.length ? pairsLag[pairsLag.length >> 1] : 0;
+
+  let V = video.map(v => ({ ...v, midi: v.midi + best.shift, start: Math.max(0, v.start + lag), end: v.end + lag }));
+  // a key that blinks off for a moment (a hand passing over it) is one note, unless the sound hears it struck again
   V.sort((p, q) => p.midi - q.midi || p.start - q.start);
   const joined = [];
   for (const v of V){
     const prev = joined[joined.length - 1];
-    const restruck = A.some(a => a.midi % 12 === v.midi % 12 && Math.abs(a.start - v.start) < 0.1);
+    const restruck = A.some(a => a.midi === v.midi && Math.abs(a.start - v.start) < 0.1);
     if (prev && prev.midi === v.midi && v.start - prev.end < 0.9 && !restruck) prev.end = Math.max(prev.end, v.end);
     else joined.push({ ...v });
   }
-  V = joined.sort((p, q) => p.start - q.start || p.midi - q.midi);
-  const useVideo = videoOnly || A.length === 0 || V.length >= 0.5 * A.length;
-  let notes, fixed = 0;
-  if (useVideo){
-    notes = V.map(v => {
-      // the sound knows the exact moment a key was struck: snap to it when one is close
-      let near = A.filter(a => Math.abs(a.start - v.start) < 0.08).sort((p, q) => Math.abs(p.start - v.start) - Math.abs(q.start - v.start))[0];
-      // a key the hand hid when it was struck: the sound heard it start earlier
-      const early = A.filter(a => a.midi === v.midi && a.start < v.start - 0.08 && a.start > v.start - 0.7 && a.end > v.start - 0.05).sort((p, q) => q.start - p.start)[0];
-      if (early && !V.some(x => x !== v && x.midi === v.midi && x.end > early.start && x.start < v.start)) near = early;
-      return near ? { ...v, start: near.start, end: Math.max(near.start + 0.05, v.end) } : v;
-    });
-    // keys hidden under a hand: keep clear notes the sound heard where the video saw nothing nearby
-    for (const a of A){
-      if (a.end - a.start < 0.15 || (a.strength || 0) < 0.15) continue;
-      if (V.some(v => Math.abs(v.start - a.start) < 0.15 && (v.midi === a.midi || [1, 2, 12, 24].includes(Math.abs(v.midi - a.midi))))) continue;
-      if (V.some(v => v.midi === a.midi && v.start < a.start + 0.1 && v.end > a.start)) continue;
-      notes.push({ ...a, heard: true }); fixed++;
-    }
-    notes.sort((p, q) => p.start - q.start || p.midi - q.midi);
-  } else {
-    notes = A.map(a => {
-      const v = V.find(x => Math.abs(x.start - a.start) < 0.15 && [1, 12, 2].includes(Math.abs(x.midi - a.midi)));
-      if (v && !V.some(x => x.midi === a.midi && Math.abs(x.start - a.start) < 0.15)){ fixed++; return { ...a, midi: v.midi }; }
-      return a;
-    });
+  V = joined;
+
+  // --- 2. pair them one to one (closest in time first)
+  const cand = [];
+  V.forEach((v, i) => A.forEach((a, j) => {
+    if (a.midi !== v.midi) return;
+    // also allow the sound's start a bit earlier when the hand hid the key as it was struck
+    const dt = a.start - v.start;
+    if (dt > -0.7 && dt < 0.13 && a.end > v.start - 0.05) cand.push({ i, j, cost: dt < -0.13 ? 0.2 - dt * 0.1 : Math.abs(dt) });
+  }));
+  cand.sort((p, q) => p.cost - q.cost);
+  const vTaken = new Map(), aTaken = new Set();
+  for (const c of cand){ if (vTaken.has(c.i) || aTaken.has(c.j)) continue; vTaken.set(c.i, c.j); aTaken.add(c.j); }
+  const matched = vTaken.size;
+  const confident = matched >= 4 && matched >= 0.3 * Math.min(V.length, A.length);
+
+  // --- 4. can't line them up: don't mix. A pitch offset that isn't whole octaves means the key names are
+  // wrong (e.g. the wrong leftmost key); that can't be fixed by shifting, so the sound is used instead.
+  if (best.shift % 12 !== 0 && !videoOnly) return { notes: A, mode: 'sound', matched, why: 'keys', shift: best.shift, lag };
+  if (!confident && !videoOnly){
+    const tooFew = V.length < 4;
+    return { notes: A, mode: 'sound', matched, why: tooFew ? 'few' : 'nomatch', shift: best.shift, lag };
   }
-  return { notes, useVideo, fixed, matched: best.score, shift: best.shift, lag: best.lag, how };
+  if (!confident && videoOnly) return { notes: V.filter(v => v.end - v.start >= 0.08), mode: 'video', matched, shift: 0, lag: 0 };
+
+  // --- 3. one note per pair, then the checked leftovers
+  const out = [];
+  let seenOnly = 0, heardOnly = 0;
+  V.forEach((v, i) => {
+    if (vTaken.has(i)){ const a = A[vTaken.get(i)]; out.push({ midi: v.midi, start: a.start, end: Math.max(a.start + 0.06, v.end), strength: 1 }); return; }
+    if (v.end - v.start < 0.1) return;                                  // a flicker, not a press
+    // the sound heard nothing there: if it heard a note just next to it, the video probably picked the wrong key
+    if (!videoOnly && A.some(a => Math.abs(a.start - v.start) < 0.13 && Math.abs(a.midi - v.midi) <= 2 && !aTaken.has(A.indexOf(a)) && Math.abs(a.midi - v.midi) > 0)) return;
+    out.push({ midi: v.midi, start: v.start, end: v.end, strength: 0.8 }); seenOnly++;
+  });
+  if (!videoOnly) A.forEach((a, j) => {
+    if (aTaken.has(j)) return;
+    if (a.end - a.start < 0.15 || (a.strength || 0) < 0.3) return;      // only loud, clear notes
+    // an overtone of a key that's being held (an octave, a fifth, two octaves above)?
+    if (V.some(v => v.start <= a.start + 0.1 && v.end > a.start && [7, 12, 19, 24].includes(a.midi - v.midi))) return;
+    // the video saw a key being struck right then: trust the video's key
+    if (V.some(v => Math.abs(v.start - a.start) < 0.15 && Math.abs(v.midi - a.midi) <= 2)) return;
+    // already there
+    if (out.some(n => n.midi === a.midi && Math.abs(n.start - a.start) < 0.15)) return;
+    out.push({ midi: a.midi, start: a.start, end: a.end, strength: a.strength }); heardOnly++;
+  });
+  out.sort((p, q) => p.start - q.start || p.midi - q.midi);
+  return { notes: out, mode: 'both', matched, seenOnly, heardOnly, shift: best.shift, lag };
 }
 
 // ---------- website glue ----------
