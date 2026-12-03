@@ -1149,7 +1149,15 @@ function setupWatch(file, url){
     if (!v.videoWidth) return;                       // sound only
     watch.vid = v; watch.vw = v.videoWidth; watch.vh = v.videoHeight; watch.hasVideo = true;
     $('watch').hidden = false;
-    await grabFrame(Math.min(v.duration * 0.4, 20));
+    // try a few moments of the video and keep the one where the most black keys can be seen (hands cover some)
+    let pick = null;
+    for (const f of [0.15, 0.4, 0.65]){
+      const t = Math.min(v.duration * f, 20 + 15 * f);
+      await grabFrame(t);
+      const r = autoFindKeyboard(true);
+      if (r && (!pick || r.n > pick.n)) pick = { t, n: r.n };
+    }
+    if (pick) await grabFrame(pick.t);
     autoFindKeyboard();
   }, { once: true });
 }
@@ -1165,8 +1173,8 @@ async function grabFrame(t){
 }
 
 /* Finds the keyboard: the rows where many short dark runs (black keys) sit between light runs */
-function autoFindKeyboard(){
-  const c = watch.frame; if (!c) return;
+function autoFindKeyboard(quiet){
+  const c = watch.frame; if (!c) return null;
   const k = Math.min(1, 640 / c.width), w = Math.round(c.width * k), h = Math.round(c.height * k);
   const s = document.createElement('canvas'); s.width = w; s.height = h;
   const sx = s.getContext('2d'); sx.drawImage(c, 0, 0, w, h);
@@ -1208,22 +1216,40 @@ function autoFindKeyboard(){
     const len = y - a, tot = score.slice(a, y).reduce((p, q) => p + q, 0);
     if (!best || tot > best.tot) best = { a, b: y - 1, tot, len };
   }
-  if (!best || best.len < 3){ $('watchMsg').textContent = 'Couldn’t find the piano keys in this picture. Drag a box around the keys (left end to right end, top of the keys to the bottom).'; watch.box = null; drawWatchFrame(); return; }
-  const mid = Math.round((best.a + best.b) / 2), centers = darkRuns(mid);
-  const below = Math.min(h - 1, best.b + Math.max(2, Math.round((best.b - best.a) * 0.4)));
-  // left/right ends: follow the light white keys out from the outermost black keys
-  const light = x => G[below * w + x] > 140 || (G[below * w + x] < 140 && G[below * w + Math.max(0, x - 2)] > 140) || (G[below * w + Math.min(w - 1, x + 2)] > 140);
-  let x0 = Math.floor(centers[0]), x1 = Math.ceil(centers[centers.length - 1]);
-  while (x0 > 0 && light(x0 - 1)) x0--;
-  while (x1 < w - 1 && light(x1 + 1)) x1++;
-  // bottom: keep going down while the keys are mostly light
-  let y1 = best.b;
-  const rowLight = y => { let n = 0; for (let x = x0; x <= x1; x++) if (G[y * w + x] > 140) n++; return n / (x1 - x0 + 1); };
-  while (y1 + 1 < h && rowLight(y1 + 1) > 0.4) y1++;
+  if (!best || best.len < 3){
+    if (!quiet){ $('watchMsg').textContent = 'Couldn’t find the piano keys in this picture. Drag a box around the keys (left end to right end, top of the keys to the bottom).'; watch.box = null; drawWatchFrame(); }
+    return null;
+  }
+  // the clearest row of black keys (hands usually cover the lower part, so this is often near the top)
+  let row = best.a, centers = [];
+  for (let y = best.a; y <= best.b; y++){ const c = darkRuns(y); if (c.length > centers.length){ centers = c; row = y; } }
+  const spacing = (() => { const d = centers.slice(1).map((v, i) => v - centers[i]).sort((p, q) => p - q); return d[Math.floor(d.length * 0.25)]; })();
+  const lightAt = (y, x) => G[y * w + x] > 140 || G[y * w + Math.max(0, x - 2)] > 140 || G[y * w + Math.min(w - 1, x + 2)] > 140;
   let y0 = best.a;
   while (y0 > 0 && score[y0 - 1] >= 3) y0--;
-  watch.box = { x0: x0 / k, y0: y0 / k, x1: (x1 + 1) / k, y1: (y1 + 1) / k };
+  // how long the black keys are: follow each one down from the clear row (fingers stop some early; take the long ones)
+  const lens = centers.map(cx => { let y = row; const x = Math.round(cx); while (y + 1 < h && G[(y + 1) * w + x] < 100) y++; return y - y0 + 1; }).sort((p, q) => p - q);
+  const blackLen = Math.max(best.b - y0 + 1, lens[Math.floor(lens.length * 0.75)] || 0);
+  // left/right ends: from the outermost black keys, walk out over the white keys. Check two rows: the clear
+  // black-key row and one just below the black keys, so neither a black key nor a hand stops the walk.
+  const yb = Math.min(h - 1, Math.round(y0 + blackLen * 1.15));
+  const ok = x => lightAt(row, x) || lightAt(yb, x);
+  let x0 = Math.floor(centers[0]), x1 = Math.ceil(centers[centers.length - 1]);
+  while (x0 > 0 && x0 > centers[0] - 3.2 * spacing && ok(x0 - 1)) x0--;
+  while (x1 < w - 1 && x1 < centers[centers.length - 1] + 3.2 * spacing && ok(x1 + 1)) x1++;
+  // bottom: white keys are about 1.5–1.8x as long as black keys. Look there for the keyboard's bottom edge
+  // (a dark line across); without one, use the usual proportion. (The background below can be light too.)
+  const darkFrac = y => { let n = 0; for (let x = x0; x <= x1; x++) if (G[y * w + x] < 110) n++; return n / (x1 - x0 + 1); };
+  let y1 = Math.min(h - 1, Math.round(y0 + blackLen / 0.6)), edge = 0.3;
+  for (let y = Math.round(y0 + blackLen * 1.3); y <= Math.min(h - 1, y0 + blackLen * 2.1); y++){
+    const f = darkFrac(y); if (f > edge){ edge = f; y1 = y; }
+    if (f > 0.5) break;                                   // the first clear edge, not the dark background after it
+  }
+  const box = { x0: x0 / k, y0: y0 / k, x1: (x1 + 1) / k, y1: (y1 + 1) / k };
+  if (quiet) return { box, n: centers.length };
+  watch.box = box;
   fitKeys();
+  return { box, n: centers.length };
 }
 
 /* Inside the box: how wide a white key is, and which letter the leftmost key is */
