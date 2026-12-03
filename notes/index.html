@@ -29,7 +29,9 @@
 .trprog{height:6px;background:var(--line);border-radius:3px;overflow:hidden;margin-top:12px;display:none}
 .trprog div{height:100%;width:0;background:var(--blue)}
 .trscore{margin-top:14px;overflow-x:auto;padding:8px}
-.trscore svg{width:100%;min-width:640px;height:auto;display:block}
+.trscore{background:var(--field);border-radius:12px}
+.trscore svg{width:100%;max-width:780px;min-width:560px;height:auto;display:block;margin:12px auto 20px;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.18),0 6px 20px rgba(0,0,0,.08)}
+.trscore.wide svg{max-width:1100px}
 .trnotes{margin-top:14px}
 .trnotes summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}
 .trnotes textarea{width:100%;margin-top:10px;font:14px/1.5 ui-monospace,Menlo,Consolas,monospace;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
@@ -234,7 +236,7 @@ select{font:16px "Schibsted Grotesk",sans-serif;min-height:44px;padding:6px 10px
 <section class="band alt2" id="video-band" aria-labelledby="tr-h">
   <div class="wrap">
     <h2 id="tr-h">Video of a piano song → sheet music</h2>
-    <p class="lede">Drop in a video (or a recording) of someone playing piano. The page listens to it, writes the notes on a treble and bass staff with the letter name above every note, and you can print it or send it to the labeler above for the clear-rows layout, Double-check and your library.</p>
+    <p class="lede">Drop in a video (or a recording) of someone playing piano. The page listens to it, writes it out as printed piano sheet music (title, key signature, treble and bass staff, beamed notes) on upright or wide pages. Print it, or send it to the labeler above for the blue letter names in clear rows, Double-check and your library.</p>
     <div class="drop trdrop" id="tr-drop" role="button" tabindex="0">
       <strong>Drop a video or song here</strong>
       <small>MP4, MOV or WebM videos, or MP3, WAV and M4A audio. It stays on your computer.</small>
@@ -254,12 +256,16 @@ select{font:16px "Schibsted Grotesk",sans-serif;min-height:44px;padding:6px 10px
       <p class="help" id="tr-status"></p>
       <div class="trrow">
         <label>Song title <input type="text" id="tr-songTitle" placeholder="My song"></label>
+        <label>Composer / artist <input type="text" id="tr-composer" placeholder="optional"></label>
+        <label>Page shape <select id="tr-shape"><option value="tall" selected>Upright (printed-music style)</option><option value="wide">Wide (landscape)</option></select></label>
         <label>Tempo (BPM) <input type="number" id="tr-bpm" value="100" min="30" max="260" step="1"></label>
         <label>Time <select id="tr-timeSig"><option value="4">4/4</option><option value="3">3/4</option><option value="2">2/4</option></select></label>
         <label>Shortest note <select id="tr-grid"><option value="2">Eighth (cleaner)</option><option value="1">Sixteenth (more detail)</option></select></label>
         <label>Move beat 1 <input type="number" id="tr-shift" value="0" min="-16" max="16" step="1"></label>
-        <label>Measures per line <select id="tr-mpl"><option>2</option><option selected>3</option><option>4</option><option>5</option></select></label>
+        <label>Measures per line <select id="tr-mpl"><option value="auto" selected>Auto (like printed music)</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select></label>
+        <label>Key signature <select id="tr-key"><option value="auto" selected>Auto (from the notes)</option><option value="0">C major / A minor</option><option value="1">G major / E minor (1♯)</option><option value="2">D major / B minor (2♯)</option><option value="3">A major / F♯ minor (3♯)</option><option value="4">E major / C♯ minor (4♯)</option><option value="5">B major / G♯ minor (5♯)</option><option value="6">F♯ major / D♯ minor (6♯)</option><option value="-1">F major / D minor (1♭)</option><option value="-2">B♭ major / G minor (2♭)</option><option value="-3">E♭ major / C minor (3♭)</option><option value="-4">A♭ major / F minor (4♭)</option><option value="-5">D♭ major / B♭ minor (5♭)</option><option value="-6">G♭ major / E♭ minor (6♭)</option></select></label>
         <label>Black keys as <select id="tr-accidentals"><option value="sharp">Sharps</option><option value="flat">Flats</option></select></label>
+        <label><input type="checkbox" id="tr-letters"> Blue letter names</label>
         <label><input type="checkbox" id="tr-showOct"> Octave numbers</label>
       </div>
       <div class="trrow">

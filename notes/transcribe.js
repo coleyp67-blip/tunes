@@ -443,132 +443,343 @@ function el(tag, attrs, parent, text){
   return e;
 }
 
-function renderScore(){
-  const box = $('scoreBox');
-  if (!state.score){ box.innerHTML = '<div class="empty">Your sheet music will show up here.</div>'; return; }
-  const { svg } = drawScore(state.score);
-  box.innerHTML = ''; box.appendChild(svg);
+/* ============ STEP 4: engraving: drawing it like printed piano music ============
+   Pages like a published piano score: title and composer, tempo mark, grand staff with a brace,
+   clef and key signature on every line, beamed eighths and sixteenths, measures spaced by how
+   much happens in them, and page numbers. Two page shapes: upright (portrait) or wide (landscape). */
+const INK = '#111';
+const PAGES = {
+  tall: { W: 1050, H: 1485, L: 82, R: 62, maxPerLine: 5 },   // A4 upright
+  wide: { W: 1485, H: 1050, L: 90, R: 70, maxPerLine: 7 },   // A4 on its side
+};
+const GAP = 66;                      // space between the treble and bass staff
+const SYS_BODY = 40 + GAP + 40;      // top line of treble staff to bottom line of bass staff
+const SHARP_ORDER = [3, 0, 4, 1, 5, 2, 6], FLAT_ORDER = [6, 2, 5, 1, 4, 0, 3];   // F C G D A E B / B E A D G C F
+const LETTER_PC = [0, 2, 4, 5, 7, 9, 11];
+// staff steps of each sharp/flat in the key signature (step = 7*octave + letter, E4 = 30 is the treble bottom line)
+const KEY_STEPS = { T: { s: [38, 35, 39, 36, 33, 37, 34], f: [34, 37, 33, 36, 32, 35, 31] },
+                    B: { s: [24, 21, 25, 22, 19, 23, 20], f: [20, 23, 19, 22, 18, 21, 17] } };
+const KEY_NAMES = { '-6': ['G♭ major', 'E♭ minor'], '-5': ['D♭ major', 'B♭ minor'], '-4': ['A♭ major', 'F minor'], '-3': ['E♭ major', 'C minor'],
+  '-2': ['B♭ major', 'G minor'], '-1': ['F major', 'D minor'], '0': ['C major', 'A minor'], '1': ['G major', 'E minor'], '2': ['D major', 'B minor'],
+  '3': ['A major', 'F♯ minor'], '4': ['E major', 'C♯ minor'], '5': ['B major', 'G♯ minor'], '6': ['F♯ major', 'D♯ minor'] };
+
+function keyAlters(f){
+  const a = [0, 0, 0, 0, 0, 0, 0];
+  if (f > 0) SHARP_ORDER.slice(0, f).forEach(l => a[l] = 1); else FLAT_ORDER.slice(0, -f).forEach(l => a[l] = -1);
+  return a;
+}
+/* Guess the key from which notes are played most (and longest), using standard key profiles */
+function detectKey(S, useFlats){
+  const MAJ = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
+  const MIN = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
+  const h = new Array(12).fill(0);
+  for (const hand of ['R', 'L']) for (const bar of S[hand]) for (const it of bar) if (it.type === 'note') for (const m of it.midis) h[m % 12] += it.len;
+  if (h.every(v => v === 0)) return { fifths: 0, minor: false };
+  const corr = (p, t) => { const mh = h.reduce((a, b) => a + b) / 12, mp = p.reduce((a, b) => a + b) / 12; let n = 0, dh = 0, dp = 0;
+    for (let i = 0; i < 12; i++){ const x = h[(i + t) % 12] - mh, y = p[i] - mp; n += x * y; dh += x * x; dp += y * y; } return n / Math.sqrt(dh * dp || 1); };
+  let best = { r: -2 };
+  for (let t = 0; t < 12; t++) for (const [p, minor] of [[MAJ, false], [MIN, true]]){ const r = corr(p, t); if (r > best.r) best = { r, t, minor }; }
+  const major = best.minor ? (best.t + 3) % 12 : best.t;
+  let fifths = ((major * 7) % 12 + 12) % 12; if (fifths > 6) fifths -= 12;        // circle of fifths
+  if (fifths === 6 && useFlats) fifths = -6;
+  if (fifths === -6 && !useFlats) fifths = 6;
+  return { fifths, minor: best.minor };
+}
+/* How a key is written in this key: letter, sharp/flat, octave and staff step */
+function spellIn(m, ka, f, useFlats){
+  const pc = m % 12, sharpish = f > 0 || (f === 0 && !useFlats);
+  let best = null;
+  for (let L = 0; L < 7; L++) for (const a of [-1, 0, 1]){
+    if ((LETTER_PC[L] + a + 12) % 12 !== pc) continue;
+    let sc = a === ka[L] ? -10 : Math.abs(a) + 0.1;
+    if (a !== ka[L] && ((a === -1 && sharpish) || (a === 1 && !sharpish))) sc += 0.5;
+    if (!best || sc < best.sc) best = { L, a, sc };
+  }
+  const oct = Math.round((m - LETTER_PC[best.L] - best.a) / 12) - 1;
+  return { m, step: oct * 7 + best.L, alter: best.a, letter: best.L, oct };
+}
+const spelledName = (s, withOct) => 'CDEFGAB'[s.letter] + (s.alter > 0 ? '#' : s.alter < 0 ? 'b' : '') + (withOct ? s.oct : '');
+
+// shapes for the parts of a note
+function noteHead(g, x, y, kind){
+  if (kind === 'whole'){
+    el('ellipse', { cx: x, cy: y, rx: 7.6, ry: 4.9, fill: INK }, g);
+    el('ellipse', { cx: x, cy: y, rx: 3.6, ry: 2.9, transform: `rotate(55 ${x} ${y})`, fill: '#fff' }, g);
+    return;
+  }
+  el('ellipse', { cx: x, cy: y, rx: 6.3, ry: 4.6, transform: `rotate(-20 ${x} ${y})`, fill: INK }, g);
+  if (kind === 'half') el('ellipse', { cx: x, cy: y, rx: 4.9, ry: 2.0, transform: `rotate(-32 ${x} ${y})`, fill: '#fff' }, g);
+}
+function accidental(g, kind, x, y){
+  if (kind === 1) glyph(g, 'sharp', x - 4, y - 10, 20);
+  else if (kind === -1) glyph(g, 'flat', x - 3, y - 13, 17);
+  else {                                                     // natural sign: two offset uprights and two slanted bars
+    el('path', { d: `M${x-3.6} ${y-12} h1.4 v17 h-1.4 Z M${x+2.2} ${y-5} h1.4 v17 h-1.4 Z` +
+      ` M${x-3.6} ${y-3.5} L${x+3.6} ${y-5.5} v2.6 L${x-3.6} ${y-0.9} Z M${x-3.6} ${y+2.5} L${x+3.6} ${y+0.5} v2.6 L${x-3.6} ${y+5.1} Z`, fill: INK }, g);
+  }
+}
+function flag(g, sx, y, up, n){
+  for (let f = 0; f < n; f++){
+    const fy = up ? y + f * 7.5 : y - f * 7.5;
+    el('path', { d: up ? `M${sx} ${fy} c1 7 11 9 8.5 21 c1.2 -8 -4 -12 -8.5 -14 z` : `M${sx} ${fy} c1 -7 11 -9 8.5 -21 c1.2 8 -4 12 -8.5 14 z`, fill: INK }, g);
+  }
 }
 
-/* Builds the whole score as an SVG picture. Each line of music ("system") is its own group,
-   so the PDF maker can put a few lines on each page. */
-const SYS_H = 300, SCORE_W = 1000;
-function drawScore(S){
-  const useFlats = $('accidentals').value === 'flat';
-  const showOct = $('showOct').checked;
-  const W = SCORE_W, MPL = +$('mpl').value, LEFT = 82;
-  const lines = Math.ceil(S.measures / MPL);
-  const svg = el('svg', { viewBox: `0 0 ${W} ${lines * SYS_H + 10}`, xmlns: NS });
-  const mw = (W - 12 - LEFT) / MPL;      // width of one measure
-  const notePos = {};                    // remembers where each note was drawn (for ties)
-  const systems = [];                    // one <g> per line of music
-
-  for (let L = 0; L < lines; L++){
-    const y0 = L * SYS_H + 10;
-    const staffTop = { T: y0 + 82, B: y0 + 82 + 40 + 100 };
-    const g = el('g', {}, svg);
-    systems.push(g);
-    // five lines per staff
-    // the last line stops right after the song's final measure
-    const lineEnd = LEFT + Math.min(MPL, S.measures - L * MPL) * mw + (L === lines - 1 ? 5 : 0);
-    for (const k of ['T', 'B']) for (let i = 0; i < 5; i++)
-      el('line', { x1: 10, x2: lineEnd, y1: staffTop[k] + i * 10, y2: staffTop[k] + i * 10, stroke: '#333', 'stroke-width': 1 }, g);
-    // left line joining the two staves + a simple brace
-    el('line', { x1: 10, x2: 10, y1: staffTop.T, y2: staffTop.B + 40, stroke: '#333', 'stroke-width': 1.5 }, g);
-    el('path', { d: `M7 ${staffTop.T} C -4 ${staffTop.T+40}, 8 ${(staffTop.T+staffTop.B+40)/2-10}, 0 ${(staffTop.T+staffTop.B+40)/2} C 8 ${(staffTop.T+staffTop.B+40)/2+10}, -4 ${staffTop.B}, 7 ${staffTop.B+40}`, fill: 'none', stroke: '#333', 'stroke-width': 2 }, g);
-    // clefs: treble clef curls around the G line, bass clef's dots sit around the F line
-    glyph(g, 'treble', 16, staffTop.T - 15, 68);
-    glyph(g, 'bass', 18, staffTop.B - 1, 32);
-    // time signature on the first line only
-    if (L === 0) for (const k of ['T', 'B']){
-      el('text', { x: 62, y: staffTop[k] + 19, 'font-size': 22, 'font-weight': 700, 'font-family': 'Georgia,serif', 'text-anchor': 'middle' }, g, S.beats);
-      el('text', { x: 62, y: staffTop[k] + 39, 'font-size': 22, 'font-weight': 700, 'font-family': 'Georgia,serif', 'text-anchor': 'middle' }, g, S.beatType || 4);
-    }
-    const lastLabel = { T: { x: -99, row: 0 }, B: { x: -99, row: 0 } };
-    for (let j = 0; j < MPL; j++){
-      const m = L * MPL + j; if (m >= S.measures) break;
-      const x0 = LEFT + j * mw;
-      // barline at the end of the measure (thick double line at the very end of the song)
-      const isLast = m === S.measures - 1;
-      el('line', { x1: x0 + mw, x2: x0 + mw, y1: staffTop.T, y2: staffTop.B + 40, stroke: '#333', 'stroke-width': isLast ? 1 : 1.2 }, g);
-      if (isLast) el('line', { x1: x0 + mw + 4, x2: x0 + mw + 4, y1: staffTop.T, y2: staffTop.B + 40, stroke: '#333', 'stroke-width': 4 }, g);
-      // measure number
-      el('text', { x: x0 + 3, y: y0 + 10, 'font-size': 12, fill: '#8a8378', 'font-family': 'Inter,sans-serif' }, g, 'm' + (m + (S.mStart || 1)));
-      const xAt = pos => x0 + 16 + pos / S.MU * (mw - 28);
-      for (const [hand, clef] of [['R', 'T'], ['L', 'B']]){
-        for (const it of S[hand][m]){
-          if (it.type === 'rest') drawRest(g, it.whole ? x0 + mw / 2 : xAt(it.pos), staffTop[clef], it.whole ? 'whole' : it.len);
-          else drawNote(g, it, xAt(it.pos), staffTop[clef], clef, useFlats, showOct, notePos, lastLabel[clef], L);
-        }
-      }
+/* Lays the whole song out on pages. Returns one SVG per page. */
+function engrave(S, o){
+  const P = PAGES[o.shape] || PAGES.tall;
+  const ka = keyAlters(o.fifths), nKey = Math.abs(o.fifths);
+  const dotted = len => [3, 6, 12].includes(len);
+  // 1. spell every note in the key and decide which sharps, flats and naturals to print
+  for (const hand of ['R', 'L']) for (const bar of S[hand]){
+    const cur = {};
+    for (const it of bar){
+      if (it.type !== 'note') continue;
+      it.sp = it.midis.map(m => {
+        const s = spellIn(m, ka, o.fifths, o.useFlats), was = s.step in cur ? cur[s.step] : ka[s.letter];
+        s.show = it.first && s.alter !== was ? s.alter : null;
+        if (it.first) cur[s.step] = s.alter;
+        return s;
+      }).sort((a, b) => a.step - b.step);
     }
   }
-  // ties: a curved line from a note to the next piece of the same note
+  // 2. how wide each measure wants to be: a column for every moment a note or rest starts
+  const meas = [];
+  for (let m = 0; m < S.measures; m++){
+    const its = [...S.R[m], ...S.L[m]].filter(it => !it.whole);
+    const pos = [...new Set(its.map(it => it.pos))].sort((a, b) => a - b);
+    const slots = pos.map((p, i) => {
+      const dur = (i + 1 < pos.length ? pos[i + 1] : S.MU) - p, here = its.filter(it => it.pos === p);
+      const flagged = here.some(it => it.type === 'note' && it.len < 4 && !its.some(o2 => o2 !== it && o2.type === 'note' && o2.len < 4 &&
+        Math.floor(o2.pos / 4) === Math.floor(it.pos / 4) && (o2.pos === it.pos + it.len || o2.pos + o2.len === it.pos) && (S.R[m].includes(o2) === S.R[m].includes(it))));
+      const accs = Math.max(0, ...here.map(it => it.type === 'note' ? it.sp.filter(s => s.show !== null).length : 0));
+      const second = here.some(it => it.type === 'note' && it.sp.some((s, k) => k && s.step - it.sp[k - 1].step === 1));
+      return { p, pre: accs ? 11 + 7 * Math.min(2, accs - 1) : 0, w: 9 + 12 * Math.log2(1 + dur) + (here.some(it => dotted(it.len)) ? 5 : 0) + (second ? 9 : 0) + (flagged ? 7 : 0) };
+    });
+    const fixed = 16 + 6 + slots.reduce((a, s) => a + s.pre, 0), stretch = slots.length ? slots.reduce((a, s) => a + s.w, 0) : 70;
+    meas.push({ m, slots, fixed, stretch });
+  }
+  // 3. break into lines
+  const header = first => 44 + (nKey ? nKey * 9 + 6 : 0) + (first ? 28 : 6);
+  const avail = first => P.W - P.R - P.L - header(first);
+  const lines = [];
+  const per = o.mpl === 'auto' ? 0 : +o.mpl;
+  for (let m = 0; m < meas.length;){
+    const first = lines.length === 0, room = avail(first);
+    let n = 0, sum = 0;
+    if (per) n = Math.min(per, meas.length - m);
+    else {
+      while (m + n < meas.length && n < P.maxPerLine){
+        const w = meas[m + n].fixed + meas[m + n].stretch;
+        if (n > 0 && sum + w > room * 1.1) break;
+        sum += w; n++;
+      }
+    }
+    lines.push(meas.slice(m, m + n)); m += n;
+  }
+  // 4. pages: as many lines as fit, spread evenly down the page
+  const TOP1 = o.title ? 250 : 150, TOP = 125, BOTTOM = 90, MINPITCH = 215;
+  const fitOn = top => Math.max(1, Math.floor((P.H - BOTTOM - SYS_BODY - 40 - top) / MINPITCH) + 1);
+  const pages = []; let li = 0;
+  while (li < lines.length){ const top = pages.length ? TOP : TOP1, n = Math.min(fitOn(top), lines.length - li); pages.push({ top, idx: lines.slice(li, li + n).map((_, k) => li + k) }); li += n; }
+  const fullPitch = top => { const n = fitOn(top); return n > 1 ? (P.H - BOTTOM - SYS_BODY - 40 - top) / (n - 1) : 0; };
+
+  const notePos = {}, svgs = [], lineInfo = [];
+  pages.forEach((pg, pi) => {
+    const svg = el('svg', { xmlns: NS, viewBox: `0 0 ${P.W} ${P.H}`, width: P.W, height: P.H });
+    el('rect', { x: 0, y: 0, width: P.W, height: P.H, fill: '#fff' }, svg);
+    if (pi === 0 && o.title){
+      el('text', { x: P.W / 2, y: 112, 'text-anchor': 'middle', 'font-size': 34, 'font-weight': 700, 'font-family': 'Helvetica Neue,Helvetica,Arial,sans-serif', fill: INK }, svg, o.title);
+      if (o.composer) el('text', { x: P.W - P.R, y: 160, 'text-anchor': 'end', 'font-size': 15, 'font-family': 'Helvetica Neue,Helvetica,Arial,sans-serif', fill: INK }, svg, o.composer.toUpperCase());
+    }
+    if (pi > 0) el('text', { x: (pi + 1) % 2 === 0 ? P.L - 30 : P.W - P.R, y: 62, 'text-anchor': (pi + 1) % 2 === 0 ? 'start' : 'end', 'font-size': 16, 'font-family': 'Times New Roman,Times,serif', fill: INK }, svg, String(pi + 1));
+    const pitch = pg.idx.length > 1 || pages.length > 1 ? fullPitch(pg.top) : 0;
+    pg.idx.forEach((L, k) => {
+      const T = pg.top + k * pitch, B = T + 40 + GAP, bot = B + 40;
+      lineInfo[L] = drawLine(svg, lines[L], L, T, B, bot, pi === 0 && k === 0);
+    });
+    svgs.push(svg);
+  });
+
+  // 5. ties: a thin curved slur-shape from a note to the next piece of the same note
   for (const hand of ['R', 'L']) for (const bar of S[hand]) for (const it of bar){
     if (it.type !== 'note' || it.tieTo === null) continue;
     const a = notePos[it.id], b = notePos[it.tieTo]; if (!a || !b) continue;
-    for (const k in a.heads){
+    const ks = Object.keys(a.heads), lo = Math.min(...ks.map(Number)), hi = Math.max(...ks.map(Number));
+    for (const k of ks){
       const h1 = a.heads[k], h2 = b.heads[k]; if (!h2) continue;
-      const dir = a.up ? 1 : -1;
-      const x1 = h1.x + 7, x2 = a.line === b.line ? h2.x - 7 : h1.x + 28, y = h1.y + dir * 6;
-      el('path', { d: `M${x1} ${y} Q ${(x1+x2)/2} ${y + dir*9} ${x2} ${y}`, fill: 'none', stroke: '#333', 'stroke-width': 1.4 }, systems[a.line]);
+      const dir = ks.length > 1 ? (+k === lo ? 1 : +k === hi ? -1 : (a.up ? 1 : -1)) : (a.up ? 1 : -1);
+      const arc = (g, x1, x2, y) => { const mx = (x1 + x2) / 2, d1 = dir * Math.min(10, 4 + (x2 - x1) * 0.08), d2 = d1 * 0.62;
+        el('path', { d: `M${x1} ${y} Q${mx} ${y + d1} ${x2} ${y} Q${mx} ${y + d2} ${x1} ${y} Z`, fill: INK, stroke: INK, 'stroke-width': 0.4 }, g); };
+      if (a.g === b.g) arc(a.g, h1.x + 5, h2.x - 5, h1.y + dir * 5.5);
+      else { arc(a.g, h1.x + 5, a.lineEnd - 2, h1.y + dir * 5.5); arc(b.g, b.lineStart + 2, h2.x - 5, h2.y + dir * 5.5); }
     }
   }
-  return { svg, systems };
+  return svgs;
+
+  // draws one line of music (a "system") and returns nothing important
+  function drawLine(svg, ms, L, T, B, bot, first){
+    const g = el('g', {}, svg), top = { T, B };
+    const x0 = P.L, isLastLine = L === lines.length - 1;
+    const room = avail(first), fixed = ms.reduce((a, q) => a + q.fixed, 0), stretch = ms.reduce((a, q) => a + q.stretch, 0);
+    let factor = (room - fixed) / stretch;
+    if (isLastLine && factor > 1.6 && o.mpl === 'auto') factor = 1.25;     // a short last line isn't stretched across the page
+    const lineEnd = x0 + header(first) + fixed + stretch * factor;
+    // staff lines, start line, brace
+    for (const k of ['T', 'B']) for (let i = 0; i < 5; i++) el('line', { x1: x0, x2: lineEnd, y1: top[k] + i * 10, y2: top[k] + i * 10, stroke: INK, 'stroke-width': 1.05 }, g);
+    el('line', { x1: x0, x2: x0, y1: T, y2: bot, stroke: INK, 'stroke-width': 1.6 }, g);
+    const h = bot - T, mid = (T + bot) / 2, bx = x0 - 4;
+    el('path', { d: `M${bx} ${T} C${bx-11} ${T+h*0.1} ${bx-5} ${mid-h*0.16} ${bx-13} ${mid} C${bx-5} ${mid+h*0.16} ${bx-11} ${bot-h*0.1} ${bx} ${bot} C${bx-7} ${bot-h*0.12} ${bx-1} ${mid+h*0.14} ${bx-13} ${mid} C${bx-1} ${mid-h*0.14} ${bx-7} ${T+h*0.12} ${bx} ${T} Z`, fill: INK }, g);
+    // clefs, key signature, time signature
+    glyph(g, 'treble', x0 + 7, T - 15, 68);
+    glyph(g, 'bass', x0 + 9, B - 1, 32);
+    for (const k of ['T', 'B']){
+      const steps = KEY_STEPS[k][o.fifths > 0 ? 's' : 'f'], bs = k === 'T' ? 30 : 18;
+      for (let i = 0; i < nKey; i++) accidental(g, o.fifths > 0 ? 1 : -1, x0 + 48 + i * 9, top[k] + 40 - (steps[i] - bs) * 5);
+      if (first) for (const [txt, dy] of [[S.beats, 19], [S.beatType || 4, 39]])
+        el('text', { x: x0 + 44 + (nKey ? nKey * 9 + 6 : 0) + 11, y: top[k] + dy, 'font-size': 23, 'font-weight': 700, 'font-family': 'Times New Roman,Times,serif', 'text-anchor': 'middle', fill: INK }, g, txt);
+    }
+    if (first && S.bpm){                                       // tempo mark: a quarter note "= 100"
+      const tx = x0 + 40, ty = T - 34;
+      el('ellipse', { cx: tx, cy: ty, rx: 4.4, ry: 3.2, transform: `rotate(-20 ${tx} ${ty})`, fill: INK }, g);
+      el('line', { x1: tx + 3.9, x2: tx + 3.9, y1: ty, y2: ty - 19, stroke: INK, 'stroke-width': 1.1 }, g);
+      el('text', { x: tx + 11, y: ty + 4, 'font-size': 15, 'font-family': 'Times New Roman,Times,serif', fill: INK }, g, '= ' + S.bpm);
+    }
+    // measures
+    let x = x0 + header(first);
+    ms.forEach(q => {
+      const mx0 = x, xs = {};
+      let cx = mx0 + 16;
+      for (const s of q.slots){ cx += s.pre; xs[s.p] = cx; cx += s.w * factor; }
+      const mEnd = mx0 + q.fixed + q.stretch * factor;
+      const isLast = q.m === S.measures - 1;
+      if (isLast){
+        el('line', { x1: mEnd - 6, x2: mEnd - 6, y1: T, y2: bot, stroke: INK, 'stroke-width': 1.2 }, g);
+        el('rect', { x: mEnd - 3, y: T, width: 4, height: bot - T, fill: INK }, g);
+      } else el('line', { x1: mEnd, x2: mEnd, y1: T, y2: bot, stroke: INK, 'stroke-width': 1.2 }, g);
+      for (const [hand, k] of [['R', 'T'], ['L', 'B']]) drawBar(g, S[hand][q.m], xs, top[k], k, mx0, mEnd, x0, lineEnd);
+      x = mEnd;
+    });
+    return { g, lineEnd };
+  }
+
+  // one hand's notes in one measure: works out beams first, then draws
+  function drawBar(g, items, xs, top, clef, mx0, mEnd, lineStart, lineEnd){
+    const bs = clef === 'T' ? 30 : 18, yOf = st => top + 40 - (st - bs) * 5, midY = top + 20;
+    // beam groups: eighths and sixteenths in the same beat (two beats of plain eighths join up in 4/4 and 2/4)
+    const groups = []; let cur = null, prevEnd = -1;
+    for (const it of items){
+      const beamable = it.type === 'note' && it.len < 4;
+      if (beamable && cur && Math.floor(it.pos / 4) === cur.beat && it.pos === prevEnd) cur.its.push(it);
+      else { cur = beamable ? { beat: Math.floor(it.pos / 4), its: [it] } : null; if (cur) groups.push(cur); }
+      prevEnd = it.pos + it.len;
+    }
+    if (S.beats % 2 === 0) for (let i = 0; i + 1 < groups.length; i++){
+      const a = groups[i], b = groups[i + 1], eighths = x => x.its.length === 2 && x.its.every(t => t.len === 2) && x.its[0].pos === x.beat * 4;
+      if (a.beat % 2 === 0 && b.beat === a.beat + 1 && eighths(a) && eighths(b)){ a.its.push(...b.its); groups.splice(i + 1, 1); }
+    }
+    const inGroup = new Map();
+    for (const gr of groups.filter(x => x.its.length > 1)){
+      const ys = gr.its.map(it => it.sp.map(s => yOf(s.step)));
+      const above = Math.max(0, ...ys.flat().map(y => midY - y)), below = Math.max(0, ...ys.flat().map(y => y - midY));
+      const up = below > above;
+      const sx = gr.its.map(it => xs[it.pos] + (up ? 5.6 : -5.6));
+      const ref = ys.map(a => up ? Math.min(...a) - 32 : Math.max(...a) + 32);
+      const n = gr.its.length, dx = sx[n - 1] - sx[0] || 1;
+      const slope = Math.max(-0.16, Math.min(0.16, (ref[n - 1] - ref[0]) / dx * 0.5));
+      let b0 = up ? Infinity : -Infinity;
+      for (let i = 0; i < n; i++){ const v = ref[i] - slope * (sx[i] - sx[0]); b0 = up ? Math.min(b0, v) : Math.max(b0, v); }
+      if (up) b0 = Math.min(b0, midY - slope * 0); else b0 = Math.max(b0, midY);  // beams reach at least the middle line
+      const yAt = xx => b0 + slope * (xx - sx[0]);
+      gr.up = up; gr.sx = sx; gr.yAt = yAt;
+      gr.its.forEach((it, i) => inGroup.set(it, { up, end: yAt(sx[i]) }));
+    }
+    for (const it of items){
+      if (it.type === 'rest'){ drawRest(g, it.whole ? (mx0 + mEnd) / 2 : xs[it.pos], top, it.whole ? 'whole' : it.len); continue; }
+      drawChord(g, it, xs[it.pos], top, bs, yOf, midY, inGroup.get(it), lineStart, lineEnd);
+    }
+    // the beams themselves
+    for (const gr of groups.filter(x => x.its.length > 1)){
+      const t = 4.6, dir = gr.up ? 1 : -1, n = gr.its.length;
+      const bar = (xa, xb, off) => { const ya = gr.yAt(xa) + dir * off, yb = gr.yAt(xb) + dir * off;
+        el('path', { d: `M${xa} ${ya} L${xb} ${yb} L${xb} ${yb + dir * t} L${xa} ${ya + dir * t} Z`, fill: INK }, g); };
+      bar(gr.sx[0] - 0.6, gr.sx[n - 1] + 0.6, 0);
+      const two = gr.its.map(it => it.len === 1);
+      for (let i = 0; i < n; i++){
+        if (!two[i]) continue;
+        let j = i; while (j + 1 < n && two[j + 1]) j++;
+        if (j > i) bar(gr.sx[i] - 0.6, gr.sx[j] + 0.6, 7.5);
+        else {                                                   // a lone sixteenth gets a short stub
+          const left = i === n - 1 || (i > 0 && gr.its[i - 1].len === 3);
+          bar(left ? gr.sx[i] - 10 : gr.sx[i] - 0.6, left ? gr.sx[i] + 0.6 : gr.sx[i] + 10, 7.5);
+        }
+        i = j;
+      }
+    }
+  }
+
+  function drawChord(g, it, x, top, bs, yOf, midY, beam, lineStart, lineEnd){
+    const sp = it.sp, ys = sp.map(s => yOf(s.step));
+    const up = beam ? beam.up : (ys.reduce((a, y) => a + (y - midY), 0) >= 0);
+    const kind = it.len >= 16 ? 'whole' : it.len >= 8 ? 'half' : 'black';
+    const heads = {}; let prev = -99, shifted = false, accCol = [], maxRight = x;
+    // ledger lines
+    const lo = Math.min(...sp.map(s => s.step)), hi = Math.max(...sp.map(s => s.step));
+    for (let s = bs - 2; s >= lo; s -= 2) el('line', { x1: x - 10, x2: x + 10, y1: yOf(s), y2: yOf(s), stroke: INK, 'stroke-width': 1.2 }, g);
+    for (let s = bs + 10; s <= hi; s += 2) el('line', { x1: x - 10, x2: x + 10, y1: yOf(s), y2: yOf(s), stroke: INK, 'stroke-width': 1.2 }, g);
+    // accidentals, stacked into columns when they would bump into each other (top note first)
+    const withAcc = sp.filter(s => s.show !== null).sort((a, b) => b.step - a.step);
+    const cols = [];
+    for (const s of withAcc){
+      let c = 0; while (cols[c] !== undefined && cols[c] - s.step < 6) c++;
+      cols[c] = s.step; accidental(g, s.show, x - 15 - c * 9, yOf(s.step));
+    }
+    sp.forEach((s, i) => {
+      const y = ys[i];
+      shifted = s.step - prev === 1 && !shifted; prev = s.step;
+      const hx = x + (shifted ? (up ? 12 : -12) : 0);
+      noteHead(g, hx, y, kind);
+      heads[s.m] = { x: hx, y };
+      maxRight = Math.max(maxRight, hx);
+    });
+    if (dotted(it.len)) sp.forEach((s, i) => el('circle', { cx: maxRight + 11, cy: ys[i] - ((s.step - bs) % 2 === 0 ? 5 : 0), r: 1.9, fill: INK }, g));
+    let stemEnd = null;
+    if (kind !== 'whole'){
+      const sx = up ? x + 5.6 : x - 5.6, far = up ? Math.max(...ys) : Math.min(...ys), near = up ? Math.min(...ys) : Math.max(...ys);
+      stemEnd = beam ? beam.end : (up ? Math.min(near - 34, midY) : Math.max(near + 34, midY));
+      el('line', { x1: sx, x2: sx, y1: far, y2: stemEnd, stroke: INK, 'stroke-width': 1.25 }, g);
+      if (!beam && it.len < 4) flag(g, sx, stemEnd, up, it.len === 1 ? 2 : 1);
+    }
+    notePos[it.id] = { heads, up, g, lineStart, lineEnd };
+    // optional blue letter names: right hand in a row above the staff, left hand below
+    if (!o.letters || !it.first) return;
+    const style = { 'font-size': 12, 'font-weight': 700, fill: '#0047d9', 'text-anchor': 'middle', 'font-family': 'Helvetica,Arial,sans-serif' };
+    if (bs === 30){
+      const topY = Math.min(top - 12, Math.min(...ys) - 10, stemEnd !== null && up ? stemEnd - 8 : Infinity);
+      sp.forEach((s, i) => el('text', { x, y: topY - i * 13, ...style }, g, spelledName(s, o.showOct)));
+    } else {
+      const botY = Math.max(top + 40 + 20, Math.max(...ys) + 16, stemEnd !== null && !up ? stemEnd + 16 : -Infinity);
+      [...sp].reverse().forEach((s, i) => el('text', { x, y: botY + i * 13, ...style }, g, spelledName(s, o.showOct)));
+    }
+  }
 }
 
-/* Draws one note (or chord): note heads, ledger lines, sharps/flats, stem, flags, dots, and the letter labels */
-function drawNote(g, it, x, top, clef, useFlats, showOct, notePos, lastLabel, line){
-  const bottomStep = clef === 'T' ? 30 : 18;           // E4 is the bottom line of treble, G2 of bass
-  const yOf = step => top + 40 - (step - bottomStep) * 5;
-  const notes = it.midis.map(m => ({ m, ...spell(m, useFlats) })).sort((a, b) => a.step - b.step);
-  notes.forEach(n => n.y = yOf(n.step));
-  const middle = bottomStep + 4;
-  const avg = notes.reduce((s, n) => s + n.step, 0) / notes.length;
-  const up = avg < middle;                              // stems go up for low notes, down for high notes
-  const filled = it.len < 8, hasStem = it.len < 16, dotted = [3, 6, 12].includes(it.len);
-  const flags = it.len === 1 ? 2 : (it.len <= 3 ? 1 : 0);
-  const heads = {};
-  let prevStep = -99, shifted = false;
-  for (const n of notes){
-    // ledger lines (short extra lines for notes above or below the staff)
-    for (let s = bottomStep - 2; s >= n.step; s -= 2) el('line', { x1: x - 10, x2: x + 10, y1: yOf(s), y2: yOf(s), stroke: '#333', 'stroke-width': 1.2 }, g);
-    for (let s = bottomStep + 10; s <= n.step; s += 2) el('line', { x1: x - 10, x2: x + 10, y1: yOf(s), y2: yOf(s), stroke: '#333', 'stroke-width': 1.2 }, g);
-    // two notes right next to each other: nudge one sideways so they don't overlap
-    shifted = (n.step - prevStep === 1 && !shifted);
-    const hx = x + (shifted ? (up ? 11 : -11) : 0);
-    prevStep = n.step;
-    el('ellipse', { cx: hx, cy: n.y, rx: 6.2, ry: 4.4, transform: `rotate(-20 ${hx} ${n.y})`, fill: filled ? '#1d1b18' : '#fff', stroke: '#1d1b18', 'stroke-width': filled ? 0 : 1.8 }, g);
-    if (n.acc && it.first){
-      if (n.acc === 'sharp') glyph(g, 'sharp', x - 17, n.y - 10, 20);   // sharp is centred on the note
-      else glyph(g, 'flat', x - 16, n.y - 13, 17);                      // flat's round part sits on the note
-    }
-    if (dotted) el('circle', { cx: x + 12, cy: n.y - (n.step % 2 === bottomStep % 2 ? 2.5 : 0), r: 1.8, fill: '#1d1b18' }, g);
-    heads[n.m] = { x: hx, y: n.y };
-  }
-  const lowY = notes[0].y, highY = notes[notes.length - 1].y;
-  let stemEnd = null;
-  if (hasStem){
-    const sx = up ? x + 5.6 : x - 5.6;
-    const y1 = up ? lowY : highY, y2 = up ? highY - 34 : lowY + 34;
-    el('line', { x1: sx, x2: sx, y1, y2, stroke: '#1d1b18', 'stroke-width': 1.3 }, g);
-    stemEnd = y2;
-    for (let f = 0; f < flags; f++){
-      const fy = up ? y2 + f * 7 : y2 - f * 7;
-      el('path', { d: up ? `M${sx} ${fy} c 1 6 10 8 7 18` : `M${sx} ${fy} c 1 -6 10 -8 7 -18`, fill: 'none', stroke: '#1d1b18', 'stroke-width': 1.8 }, g);
-    }
-  }
-  notePos[it.id] = { heads, up, line };
-  // Letter labels above the note (only on the first piece of a tied note, so you don't see the same letter twice)
-  if (!it.first || window.__noLabels) return;
-  let baseY = Math.min(highY - 12, top - 9);
-  if (hasStem && up) baseY = Math.min(stemEnd - 6, top - 9);
-  const row = (x - lastLabel.x < 30) ? (lastLabel.row + 1) % 2 : 0;
-  lastLabel.x = x; lastLabel.row = row;
-  baseY -= row * 12 * Math.max(1, notes.length);
-  notes.forEach((n, i) => {
-    el('text', { x, y: baseY - i * 12, 'font-size': 11.5, 'font-weight': 700, fill: '#0047d9', 'text-anchor': 'middle', 'font-family': 'Inter,sans-serif' }, g, noteName(n.m, useFlats, showOct) + (it.unsure && it.unsure.includes(n.m) ? '?' : ''));
-  });
+function scoreOptions(){
+  const S = state.score, useFlats = $('accidentals').value === 'flat';
+  const det = detectKey(S, useFlats), kv = $('key').value;
+  const fifths = kv === 'auto' ? det.fifths : +kv;
+  return { shape: $('shape').value, mpl: $('mpl').value, fifths, minor: kv === 'auto' ? det.minor : false, useFlats,
+    letters: $('letters').checked, showOct: $('showOct').checked,
+    title: $('songTitle').value.trim() || 'Untitled', composer: $('composer').value.trim() };
+}
+function renderScore(){
+  const box = $('scoreBox');
+  if (!state.score){ box.innerHTML = '<p class="help" style="padding:20px">Your sheet music will show up here.</p>'; return; }
+  const o = scoreOptions();
+  state.keyName = KEY_NAMES[o.fifths][o.minor ? 1 : 0] + (o.fifths ? ` (${Math.abs(o.fifths)} ${o.fifths > 0 ? 'sharp' : 'flat'}${Math.abs(o.fifths) > 1 ? 's' : ''})` : '');
+  box.innerHTML = '';
+  box.classList.toggle('wide', o.shape === 'wide');
+  for (const svg of engrave(state.score, o)){ svg.removeAttribute('width'); svg.removeAttribute('height'); box.appendChild(svg); }
 }
 
 /* Draws a rest symbol. len is in 16ths (or 'whole' for a whole empty measure) */
@@ -646,11 +857,13 @@ var rebuild = function(){
   const ok = !!state.score;
   $('playBtn').disabled = !ok;
   $('pdfBtn').disabled = !ok;
-  $('scoreInfo').textContent = !ok ? '' : state.score.measures + ' measures' +
+  $('scoreInfo').textContent = !ok ? '' : state.score.measures + ' measures' + (state.keyName ? ', ' + state.keyName : '') +
     (state.source === 'picture' ? ' (from your picture)' : '') + (state.score.bpm ? ' at ' + state.score.bpm + ' BPM' : '');
   if (typeof updatePicButtons === 'function') updatePicButtons();
 };
-['bpm', 'timeSig', 'grid', 'shift', 'mpl', 'accidentals', 'showOct'].forEach(id => $(id).addEventListener('change', rebuild));
+['bpm', 'timeSig', 'grid', 'shift', 'mpl', 'accidentals', 'showOct', 'key', 'shape', 'letters'].forEach(id => $(id).addEventListener('change', rebuild));
+let retitle = null;
+['songTitle', 'composer'].forEach(id => $(id).addEventListener('input', () => { clearTimeout(retitle); retitle = setTimeout(() => { if (state.score) renderScore(); }, 300); }));
 ['fmt', 'hands', 'txtOct', 'txtRests'].forEach(id => $(id).addEventListener('change', updateText));
 
 $('copyBtn').addEventListener('click', async () => {
@@ -754,86 +967,41 @@ function stopPlayback(){
   $('stopBtn').disabled = true;
 }
 
-const PAGE_W = 8.5, PAGE_H = 11, DPI = 200;          // inches, and dots per inch for the pictures
-const SYS_PER_PAGE = 4;                              // lines of music on each page
-
-// Draws one page as an SVG: title on page 1, then up to 4 lines of music
-function pageSVG(systems, pageNo, pageCount, S){
-  const W = SCORE_W + 80;                            // a little side margin around the music
-  const H = W * PAGE_H / PAGE_W;
-  const svg = el('svg', { xmlns: NS, viewBox: `0 0 ${W} ${H}`, width: PAGE_W * DPI, height: PAGE_H * DPI });
-  el('rect', { x: 0, y: 0, width: W, height: H, fill: '#fff' }, svg);
-  let top = 50;
-  if (pageNo === 0){
-    const title = $('songTitle').value.trim() || 'Untitled';
-    el('text', { x: W/2, y: 75, 'text-anchor': 'middle', 'font-size': 34, 'font-weight': 700, 'font-family': 'Georgia,serif', fill: '#1d1b18' }, svg, title);
-    if (S.bpm) el('text', { x: 40, y: 112, 'font-size': 15, 'font-family': 'Helvetica,Arial,sans-serif', fill: '#555' }, svg, 'Tempo: ' + S.bpm + ' BPM (beats per minute)');
-    top = 115;
-  }
-  systems.forEach((g, i) => {
-    const copy = g.cloneNode(true);
-    const L = pageNo * SYS_PER_PAGE + i;              // which line of the score this was
-    copy.setAttribute('transform', `translate(40 ${top + i * SYS_H - L * SYS_H})`);
-    svg.appendChild(copy);
-  });
-  el('text', { x: W/2, y: H - 30, 'text-anchor': 'middle', 'font-size': 13, 'font-family': 'Helvetica,Arial,sans-serif', fill: '#888' }, svg, `Page ${pageNo + 1} of ${pageCount}`);
-  return svg;
-}
-
-// Turns an SVG into JPEG bytes by drawing it on a canvas
-function svgToJpeg(svg){
+// Turns one page (SVG) into JPEG bytes by drawing it on a canvas
+function svgToJpeg(svg, w, h){
   return new Promise((resolve, reject) => {
+    svg.setAttribute('width', w); svg.setAttribute('height', h);
     const xml = new XMLSerializer().serializeToString(svg);
     const img = new Image();
     img.onload = () => {
-      const c = document.createElement('canvas');
-      c.width = PAGE_W * DPI; c.height = PAGE_H * DPI;
+      const c = document.createElement('canvas'); c.width = w; c.height = h;
       const ctx = c.getContext('2d');
-      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
-      ctx.drawImage(img, 0, 0, c.width, c.height);
-      c.toBlob(b => b ? b.arrayBuffer().then(a => resolve(new Uint8Array(a))) : reject(new Error('could not draw page')), 'image/jpeg', 0.92);
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      c.toBlob(b => b ? b.arrayBuffer().then(a => resolve(new Uint8Array(a))) : reject(new Error('could not draw page')), 'image/jpeg', 0.93);
     };
     img.onerror = () => reject(new Error('could not draw page'));
     img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(xml);
   });
 }
 
-// A tiny PDF writer: one full-page JPEG picture per page
-function makePdf(jpegs){
-  const enc = new TextEncoder(), parts = [], offsets = [];
-  let size = 0;
-  const add = x => { const b = typeof x === 'string' ? enc.encode(x) : x; parts.push(b); size += b.length; };
-  const pw = PAGE_W * 72, ph = PAGE_H * 72;            // PDF measures in points (72 per inch)
-  const n = jpegs.length;
-  // object numbers: 1 catalog, 2 page list, then for each page: page, picture, drawing instructions
-  const pageObj = i => 3 + i * 3;
-  add('%PDF-1.4\n');
-  offsets[1] = size; add('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
-  offsets[2] = size; add(`2 0 obj\n<< /Type /Pages /Count ${n} /Kids [${jpegs.map((_, i) => pageObj(i) + ' 0 R').join(' ')}] >>\nendobj\n`);
-  jpegs.forEach((jpg, i) => {
-    const p = pageObj(i), im = p + 1, ct = p + 2;
-    const draw = `q ${pw} 0 0 ${ph} 0 0 cm /Im0 Do Q`;
-    offsets[p] = size; add(`${p} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pw} ${ph}] /Resources << /XObject << /Im0 ${im} 0 R >> >> /Contents ${ct} 0 R >>\nendobj\n`);
-    offsets[im] = size; add(`${im} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${PAGE_W * DPI} /Height ${PAGE_H * DPI} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpg.length} >>\nstream\n`);
-    add(jpg); add('\nendstream\nendobj\n');
-    offsets[ct] = size; add(`${ct} 0 obj\n<< /Length ${draw.length} >>\nstream\n${draw}\nendstream\nendobj\n`);
-  });
-  const total = 3 + n * 3, xref = size;
-  let table = `xref\n0 ${total}\n0000000000 65535 f \n`;
-  for (let i = 1; i < total; i++) table += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
-  add(table + `trailer\n<< /Size ${total} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`);
-  return new Blob(parts, { type: 'application/pdf' });
-}
-
+// The PDF: A4 pages, upright or on their side, drawn at 300 dots per inch so they print sharp
 async function buildPdf(){
   const S = state.score; if (!S) return null;
-  const { systems } = drawScore(S);
-  const pages = Math.ceil(systems.length / SYS_PER_PAGE);
-  const jpegs = [];
-  for (let p = 0; p < pages; p++){
-    jpegs.push(await svgToJpeg(pageSVG(systems.slice(p * SYS_PER_PAGE, (p + 1) * SYS_PER_PAGE), p, pages, S)));
+  const o = scoreOptions();
+  if (window.__noLabels) o.letters = false;
+  const tall = o.shape !== 'wide';
+  const pw = tall ? 595.28 : 841.89, ph = tall ? 841.89 : 595.28;
+  const pxW = Math.round(pw / 72 * 300), pxH = Math.round(ph / 72 * 300);
+  const { PDFDocument } = window.PDFLib;
+  const doc = await PDFDocument.create();
+  doc.setTitle(o.title); if (o.composer) doc.setAuthor(o.composer);
+  doc.setCreator('Sheet Music Note Labeler'); doc.setProducer('Sheet Music Note Labeler');
+  for (const svg of engrave(S, o)){
+    const img = await doc.embedJpg(await svgToJpeg(svg, pxW, pxH));
+    doc.addPage([pw, ph]).drawImage(img, { x: 0, y: 0, width: pw, height: ph });
   }
-  return makePdf(jpegs);
+  return new Blob([await doc.save()], { type: 'application/pdf' });
 }
 
 // ---------- website glue ----------
@@ -865,5 +1033,5 @@ $('sendBtn').addEventListener('click', async () => {
 const _rebuild = rebuild;
 rebuild = function () { _rebuild(); $('sendBtn').disabled = !state.score; };
 $('fileInput').setAttribute('accept', 'video/*,audio/*,.mp4,.mov,.m4v,.webm,.mkv,.mp3,.wav,.m4a,.ogg,.flac');
-window.__transcribe = { state, analyze, buildScore, piano };
+window.__transcribe = { state, analyze, buildScore, piano, rebuild: () => rebuild(), buildPdf };
 })();
